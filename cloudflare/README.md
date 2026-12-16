@@ -10,54 +10,57 @@
 
 ---
 
-## 首次部署設定步驟（免綁信用卡）
+## 首次部署設定步驟（免綁信用卡、全數在 GitHub Secrets 管理）
 
-### 1. 準備 Cloudflare 资源（免費 Workers + D1，免綁卡）
+### 1. 準備 Cloudflare 資源（免費 Workers + D1，免綁卡）
 
 1. 建立 **D1 Database**：名稱 `stock-strategies-db`（500 MB 免費額度，免綁卡）。
 2. 在 Cloudflare Dashboard 右上角頭像 → **My Profile** → **API Tokens** → **Create Token**，選 **Edit Cloudflare Workers** 範本，確認包含：
    - **Workers Scripts**：Edit
    - **D1**：Edit
    - **Account Settings**：Read
-3. 記下你的 **Account ID** 與 **D1 Database ID**。
+3. 到 GitHub **Settings → Developer settings → Personal access tokens → Fine-grained tokens** 建一組給 Worker 觸發排程用的 PAT（僅授權此 repo 的 **Actions: Read and write**）。
 
 ### 2. 設定 GitHub Repository Secrets
 
-到 GitHub Repo → **Settings** → **Secrets and variables** → **Actions** → **Secrets**，新增：
+到 GitHub Repo → **Settings** → **Secrets and variables** → **Actions** → **Secrets**，確認有以下項目（`deploy-cloudflare.yml` 會在部署時自動透過 `--secrets-file` 注入 Worker，不用再去 Cloudflare Dashboard 手動一格一格填）：
 
-| Secret | 用途 |
+| GitHub Secret 名稱 | 說明 |
 |---|---|
-| `CLOUDFLARE_API_TOKEN` | GitHub Actions 自動部署 Worker |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare API Token |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare Account ID |
 | `D1_DATABASE_ID` | `stock-strategies-db` 的 Database ID |
 | `CF_WORKER_URL` | 部署後的網址，例如 `https://stock-strategies-web.<你的子網域>.workers.dev` |
-| `CI_INGEST_SECRET` | 自訂一組隨機長字串，讓 GitHub Actions 安全寫回 Worker |
+| `CI_INGEST_SECRET` | 自訂隨機長字串（讓 GitHub Actions 寫回 Worker） |
+| `SESSION_SECRET` | 自訂 32+ 字元隨機字串（簽發 7 天 Cookie） |
+| `TELEGRAM_WEBHOOK_SECRET` | 自訂隨機英數字字串（只含 `A-Za-z0-9_-`，驗證 Webhook 來源） |
+| `CF_GITHUB_TOKEN` | 第 1 步產生的 GitHub Fine-grained PAT（因 GitHub 不允許 secret 名稱用 `GITHUB_` 開頭，故取名 `CF_GITHUB_TOKEN`，部署時會映射為 Worker 的 `GITHUB_TOKEN`） |
+| `GEMINI_API_KEY` | （選填）Google AI Studio API Key，Web UI「AI 生策略」使用 |
+| `TELEGRAM_BOT_TOKEN` | （既有）Telegram Bot Token |
+| `TELEGRAM_CHAT_ID` | （既有）你的個人 Chat ID |
 
-> （選配）若未來有綁卡並開通 R2，可再額外填入 `R2_ENDPOINT`、`R2_BUCKET`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`，[daily.yml](../.github/workflows/daily.yml) 與 [web-run.yml](../.github/workflows/web-run.yml) 會自動啟用 `.cache` 同步；未填則繼續使用免費的 GitHub Actions Cache。
+### 3. 觸發自動部署
 
-### 3. 觸發部署與設定 Worker Secrets
-
-1. 推送程式到 `main`（或在 GitHub Actions 手動跑 **Deploy Web UI to Cloudflare Workers**）。
-2. 在 Cloudflare Dashboard → Workers → `stock-strategies-web` → **Settings** → **Variables and Secrets** 新增以下 **Secrets**（或用 `npx wrangler secret put`）：
-   - `SESSION_SECRET`：自訂 32+ 字元隨機字串（簽發 7 天 Cookie 用）
-   - `TELEGRAM_BOT_TOKEN`：你的 Bot Token
-   - `TELEGRAM_CHAT_ID`：你的個人 Chat ID（只有此帳號可用指令）
-   - `TELEGRAM_WEBHOOK_SECRET`：自訂隨機字串（驗證 Telegram Webhook 來源）
-   - `CI_INGEST_SECRET`：與 GitHub Secret 相同的字串
-   - `GITHUB_TOKEN`：有 `Actions: Read and write` 權限的 GitHub Fine-grained PAT（限縮到此 repo 即可），供 `/api/run` 與 `/run` 觸發 `web-run.yml`
-   - `GEMINI_API_KEY`：（選填）AI 生策略用
+到 GitHub **Actions → Deploy Web UI to Cloudflare Workers → Run workflow**（或推送至 `main`），等待綠燈部署完成。
 
 ### 4. 註冊 Telegram Bot Webhook
 
-部署完成並設好 Secrets 後，打一次 Telegram `setWebhook`（把 `<...>` 換成你的值）：
+部署完成後，在 PowerShell 執行一次 `setWebhook`（把 `<...>` 換成你的值）：
 
-```bash
-curl -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "url": "https://stock-strategies-web.<你的子網域>.workers.dev/api/telegram/webhook",
-    "secret_token": "<TELEGRAM_WEBHOOK_SECRET>"
-  }'
+```powershell
+$botToken = "<你的TELEGRAM_BOT_TOKEN>"
+$webhookSecret = "<你的TELEGRAM_WEBHOOK_SECRET>"
+
+$body = @{
+    url = "https://stock-strategies-web.<你的子網域>.workers.dev/api/telegram/webhook"
+    secret_token = $webhookSecret
+} | ConvertTo-Json
+
+Invoke-RestMethod `
+  -Method Post `
+  -Uri "https://api.telegram.org/bot$botToken/setWebhook" `
+  -ContentType "application/json" `
+  -Body $body
 ```
 
 完成後，在 Telegram 對 Bot 傳送 `/web`，即可收到 5 分鐘單次有效的登入連結！

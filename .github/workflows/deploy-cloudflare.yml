@@ -50,7 +50,11 @@ jobs:
           GITHUB_OWNER: ${{ github.repository_owner }}
           GITHUB_REPO: ${{ github.event.repository.name }}
           D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+          GEMINI_API_KEY_VALUE: ${{ secrets.GEMINI_API_KEY }}
         run: |
+          if [ -n "${GEMINI_API_KEY_VALUE:-}" ]; then
+            export HAS_GEMINI_API_KEY=true
+          fi
           npx cf build
           npx tsc --noEmit
 
@@ -60,7 +64,12 @@ jobs:
           GITHUB_OWNER: ${{ github.repository_owner }}
           GITHUB_REPO: ${{ github.event.repository.name }}
           D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
-        run: npx cf deploy --prebuilt --mode production --dry-run
+          GEMINI_API_KEY_VALUE: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -n "${GEMINI_API_KEY_VALUE:-}" ]; then
+            export HAS_GEMINI_API_KEY=true
+          fi
+          npx cf deploy --prebuilt --mode production --dry-run
 
       - name: Deploy to Cloudflare Workers (*.workers.dev)
         working-directory: cloudflare
@@ -70,9 +79,54 @@ jobs:
           GITHUB_OWNER: ${{ github.repository_owner }}
           GITHUB_REPO: ${{ github.event.repository.name }}
           D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+          SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          CF_GITHUB_TOKEN: ${{ secrets.CF_GITHUB_TOKEN }}
+          CI_INGEST_SECRET: ${{ secrets.CI_INGEST_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
             echo "Skipping deploy: CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret is not set."
             exit 0
           fi
-          npx cf deploy --prebuilt --mode production
+
+          missing=""
+          for k in SESSION_SECRET TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID TELEGRAM_WEBHOOK_SECRET CF_GITHUB_TOKEN CI_INGEST_SECRET; do
+            if [ -z "${!k:-}" ]; then
+              missing="${missing} ${k}"
+            fi
+          done
+          if [ -n "${missing}" ]; then
+            echo "::error::缺少 GitHub Secrets:${missing}。請至 Repo Settings -> Secrets -> Actions 補齊後重跑。"
+            exit 1
+          fi
+
+          if [ -n "${GEMINI_API_KEY:-}" ]; then
+            export HAS_GEMINI_API_KEY=true
+          fi
+
+          python3 - <<'PY'
+          import json, os
+          secrets = {
+              "SESSION_SECRET": os.environ["SESSION_SECRET"],
+              "TELEGRAM_BOT_TOKEN": os.environ["TELEGRAM_BOT_TOKEN"],
+              "TELEGRAM_CHAT_ID": os.environ["TELEGRAM_CHAT_ID"],
+              "TELEGRAM_WEBHOOK_SECRET": os.environ["TELEGRAM_WEBHOOK_SECRET"],
+              "GITHUB_TOKEN": os.environ["CF_GITHUB_TOKEN"],
+              "CI_INGEST_SECRET": os.environ["CI_INGEST_SECRET"],
+          }
+          if os.environ.get("GEMINI_API_KEY"):
+              secrets["GEMINI_API_KEY"] = os.environ["GEMINI_API_KEY"]
+          with open(".secrets.json", "w", encoding="utf-8") as f:
+              json.dump(secrets, f)
+          os.chmod(".secrets.json", 0o600)
+          PY
+
+          npx cf deploy --prebuilt --mode production --secrets-file .secrets.json
+
+      - name: Cleanup temporary secrets file
+        if: always()
+        working-directory: cloudflare
+        run: rm -f .secrets.json

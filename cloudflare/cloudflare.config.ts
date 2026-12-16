@@ -39,14 +39,16 @@ export default defineConfig({
       GITHUB_REF: bindings.text(process.env.GITHUB_REF || "main"),
       GEMINI_MODEL: bindings.text(process.env.GEMINI_MODEL || "gemini-2.5-flash"),
 
-      // 機密（透過 cf / wrangler secret 設定）
+      // 機密（由 GitHub Actions deploy-cloudflare.yml 透過 --secrets-file 注入）
       SESSION_SECRET: bindings.secret(),
       TELEGRAM_BOT_TOKEN: bindings.secret(),
       TELEGRAM_CHAT_ID: bindings.secret(),
       TELEGRAM_WEBHOOK_SECRET: bindings.secret(),
-      GEMINI_API_KEY: bindings.secret(),
       GITHUB_TOKEN: bindings.secret(),
       CI_INGEST_SECRET: bindings.secret(),
+      ...(process.env.HAS_GEMINI_API_KEY === "true"
+        ? { GEMINI_API_KEY: bindings.secret() }
+        : {}),
     },
   },
 });
