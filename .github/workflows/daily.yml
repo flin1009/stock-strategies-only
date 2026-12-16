@@ -35,14 +35,17 @@ jobs:
             stock-cache-
 
       - name: Pull .cache from Cloudflare R2 (optional)
-        if: ${{ secrets.R2_ENDPOINT != '' && secrets.R2_BUCKET != '' }}
         env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
         run: |
-          mkdir -p .cache
-          aws s3 sync "s3://${{ secrets.R2_BUCKET }}/cache" .cache --endpoint-url "${{ secrets.R2_ENDPOINT }}" --only-show-errors || true
+          if [ -n "${R2_ENDPOINT:-}" ] && [ -n "${R2_BUCKET:-}" ]; then
+            mkdir -p .cache
+            aws s3 sync "s3://${R2_BUCKET}/cache" .cache --endpoint-url "${R2_ENDPOINT}" --only-show-errors || true
+          fi
 
       - name: Run signal engine
         env:
@@ -56,10 +59,14 @@ jobs:
         run: uv run python main.py
 
       - name: Push .cache to Cloudflare R2 (optional)
-        if: ${{ success() && secrets.R2_ENDPOINT != '' && secrets.R2_BUCKET != '' }}
+        if: success()
         env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
         run: |
-          aws s3 sync .cache "s3://${{ secrets.R2_BUCKET }}/cache" --endpoint-url "${{ secrets.R2_ENDPOINT }}" --only-show-errors
+          if [ -n "${R2_ENDPOINT:-}" ] && [ -n "${R2_BUCKET:-}" ]; then
+            aws s3 sync .cache "s3://${R2_BUCKET}/cache" --endpoint-url "${R2_ENDPOINT}" --only-show-errors
+          fi

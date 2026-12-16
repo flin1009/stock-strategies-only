@@ -24,7 +24,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '22'
 
       - name: Build Next.js Web UI (Static Export)
         working-directory: web
@@ -63,7 +63,6 @@ jobs:
         run: npx cf deploy --prebuilt --mode production --dry-run
 
       - name: Deploy to Cloudflare Workers (*.workers.dev)
-        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
         working-directory: cloudflare
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -71,4 +70,9 @@ jobs:
           GITHUB_OWNER: ${{ github.repository_owner }}
           GITHUB_REPO: ${{ github.event.repository.name }}
           D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
-        run: npx cf deploy --prebuilt --mode production
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "Skipping deploy: CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret is not set."
+            exit 0
+          fi
+          npx cf deploy --prebuilt --mode production
