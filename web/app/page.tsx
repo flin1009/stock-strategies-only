@@ -11,6 +11,7 @@ export default function Dashboard() {
   const [watchCount, setWatchCount] = useState<number | null>(null);
   const [running, setRunning] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [loadingSaved, setLoadingSaved] = useState(false);
   const [run, setRun] = useState<RunResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -22,10 +23,22 @@ export default function Dashboard() {
     });
     api.getMarket().then(setMarket).catch(() => setMarket(null));
     api.getWatchlist().then((w) => setWatchCount(w.items?.length ?? 0)).catch(() => setWatchCount(null));
-    api.getLatestRun().then((r) => {
-      if (r) setRun(r);
-    });
   }, []);
+
+  // 切換策略時自動載入該策略最近一次已存結果，不需重複執行
+  useEffect(() => {
+    if (!picked) return;
+    let cancelled = false;
+    setLoadingSaved(true);
+    api.getLatestRun(picked).then((r) => {
+      if (cancelled) return;
+      setRun(r);
+      setLoadingSaved(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [picked]);
 
   async function doRun() {
     setRunning(true);
@@ -48,7 +61,7 @@ export default function Dashboard() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold">Dashboard</h1>
-        <p className="text-sm text-muted mt-1">選一個策略，按下執行即可掃描 watchlist。</p>
+        <p className="text-sm text-muted mt-1">切換策略可直接查看最新已算好的結果，或按執行立即重算。</p>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -80,7 +93,7 @@ export default function Dashboard() {
       </div>
 
       <div className="card">
-        <h2 className="font-medium mb-4">執行今日選股</h2>
+        <h2 className="font-medium mb-4">選擇 / 執行策略</h2>
         <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-3 items-end">
           <div>
             <label className="label">選擇策略</label>
@@ -103,6 +116,16 @@ export default function Dashboard() {
         {error && <div className="text-sm text-err mt-3">錯誤：{error}</div>}
       </div>
 
+      {loadingSaved && !run && (
+        <div className="card text-sm text-muted">載入「{selected?.name || picked}」最新紀錄中…</div>
+      )}
+
+      {!loadingSaved && !run && selected && (
+        <div className="card text-sm text-muted">
+          「{selected.name}」目前尚無雲端執行紀錄，可點擊上方「▶ 執行」立即掃描（每日 18:19 排程後也會自動更新內建策略結果）。
+        </div>
+      )}
+
       {run && (
         <div className="card">
           <div className="flex items-center justify-between mb-3">
@@ -111,7 +134,9 @@ export default function Dashboard() {
                 執行結果{run.strategy?.name ? ` · ${run.strategy.name}` : ""}
               </h2>
               {run.generated_at && (
-                <div className="text-xs text-muted mt-0.5">更新時間：{run.generated_at}</div>
+                <div className="text-xs text-muted mt-0.5">
+                  更新時間：{new Date(run.generated_at).toLocaleString("zh-TW", { hour12: false })}
+                </div>
               )}
             </div>
             <div className="flex gap-2 text-xs">

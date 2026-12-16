@@ -10,6 +10,7 @@ from stock_strategies.cloud_ingest import (
     fetch_strategy_from_cloudflare,
     is_cloudflare_configured,
     publish_run_to_cloudflare,
+    sync_additional_strategies_to_cloudflare,
 )
 
 
@@ -113,3 +114,34 @@ def test_build_summary():
         {"action": "ERROR"},
     ])
     assert summary == {"total": 5, "buy": 2, "watch": 1, "skip": 1, "error": 1}
+
+
+def test_sync_additional_strategies_skips_default_and_non_builtin(monkeypatch, mocker):
+    monkeypatch.setenv("CF_WORKER_URL", "https://example.workers.dev")
+    monkeypatch.setenv("CI_INGEST_SECRET", "top-secret")
+
+    mocker.patch(
+        "stock_strategies.loader.list_strategies",
+        return_value=[
+            {"id": "default", "source": "default", "params": {}},
+            {"id": "vcp", "name": "VCP", "source": "default", "params": {"market_filter_enabled": True, "market_filter_ma_period": 20}},
+            {"id": "custom-1", "name": "Custom", "source": "manual", "params": {}},
+        ],
+    )
+    mocker.patch(
+        "stock_strategies.evaluate.evaluate",
+        return_value={"stock_id": "2330", "name": "台積電", "action": "BUY", "signal_score": 88},
+    )
+    mocker.patch("stock_strategies.market.apply_market_filter", return_value=0)
+    mocker.patch("stock_strategies.night_session.apply_night_filter", return_value=0)
+    pub_mock = mocker.patch("stock_strategies.cloud_ingest.publish_run_to_cloudflare", return_value=True)
+
+    synced = sync_additional_strategies_to_cloudflare(
+        watchlist=[{"stock_id": "2330", "name": "台積電"}],
+        default_market={"bullish": True, "close": 23000.0, "ma20": 22500.0, "note": "多頭"},
+    )
+
+    assert synced == ["vcp"]
+    pub_mock.assert_called_once()
+    assert pub_mock.call_args.kwargs["strategy"]["id"] == "vcp"
+    assert pub_mock.call_args.kwargs["trigger_source"] == "schedule"

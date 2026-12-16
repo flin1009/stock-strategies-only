@@ -184,28 +184,44 @@ function loadRunPayload(row: DbRunRow): unknown | null {
   }
 }
 
-export async function getLatestCompletedRun(env: Env): Promise<{
+export async function getLatestCompletedRun(
+  env: Env,
+  strategyId?: string
+): Promise<{
   row: DbRunRow;
   result: unknown | null;
 } | null> {
   await ensureSchema(env.DB);
-  const row = await env.DB.prepare(
-    `SELECT run_id, strategy_id, strategy_name, status, trigger_source,
-            market_json, night_json, summary_json, downgraded, error, result_json,
-            created_at, completed_at
-     FROM runs
-     WHERE status = 'completed'
-     ORDER BY completed_at DESC, created_at DESC
-     LIMIT 1`
-  ).first<DbRunRow>();
+  const stmt = strategyId
+    ? env.DB.prepare(
+        `SELECT run_id, strategy_id, strategy_name, status, trigger_source,
+                market_json, night_json, summary_json, downgraded, error, result_json,
+                created_at, completed_at
+         FROM runs
+         WHERE status = 'completed' AND strategy_id = ?
+         ORDER BY completed_at DESC, created_at DESC
+         LIMIT 1`
+      ).bind(strategyId)
+    : env.DB.prepare(
+        `SELECT run_id, strategy_id, strategy_name, status, trigger_source,
+                market_json, night_json, summary_json, downgraded, error, result_json,
+                created_at, completed_at
+         FROM runs
+         WHERE status = 'completed'
+         ORDER BY completed_at DESC, created_at DESC
+         LIMIT 1`
+      );
+  const row = await stmt.first<DbRunRow>();
 
   if (!row) return null;
   const result = loadRunPayload(row);
   return { row, result };
 }
 
-export async function handleGetLatestRun(env: Env): Promise<Response> {
-  const latest = await getLatestCompletedRun(env);
+export async function handleGetLatestRun(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const strategyId = url.searchParams.get("strategy_id")?.trim() || undefined;
+  const latest = await getLatestCompletedRun(env, strategyId);
   return Response.json({ run: latest?.result ?? null });
 }
 
@@ -357,7 +373,7 @@ export async function handleIngestRun(request: Request, env: Env): Promise<Respo
     .run();
 
   if (resultJson) {
-    // 僅保留最近 50 筆完整 results JSON，避免長期超過 500 MB D1 免費上限
+    // 每個策略至少保留最新 1 筆 + 全系統最近 50 筆完整 results JSON
     await env.DB.prepare(
       `UPDATE runs SET result_json = NULL
        WHERE result_json IS NOT NULL
@@ -366,6 +382,14 @@ export async function handleIngestRun(request: Request, env: Env): Promise<Respo
            WHERE status = 'completed'
            ORDER BY completed_at DESC, created_at DESC
            LIMIT 50
+         )
+         AND run_id NOT IN (
+           SELECT r1.run_id FROM runs r1
+           WHERE r1.status = 'completed'
+             AND r1.completed_at = (
+               SELECT MAX(r2.completed_at) FROM runs r2
+               WHERE r2.status = 'completed' AND r2.strategy_id = r1.strategy_id
+             )
          )`
     ).run();
   }

@@ -18,6 +18,9 @@ export default function StrategyDetailClient({ id }: { id: string }) {
       return;
     }
     api.getStrategy(id).then(setStrategy).catch((e) => setError(e.message));
+    api.getLatestRun(id).then((r) => {
+      if (r) setRun(r);
+    });
   }, [id]);
 
   async function doRun() {

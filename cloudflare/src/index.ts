@@ -68,7 +68,7 @@ async function routeApi(
     return handleTriggerRun(request, env);
   }
   if (pathname === "/api/runs/latest" && method === "GET") {
-    return handleGetLatestRun(env);
+    return handleGetLatestRun(request, env);
   }
   if (pathname.startsWith("/api/runs/") && method === "GET") {
     const runId = decodeURIComponent(pathname.slice("/api/runs/".length));

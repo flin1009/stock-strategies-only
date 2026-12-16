@@ -74,9 +74,10 @@ export const api = {
     }),
   getMarket: () => jfetch<any>("/api/market"),
   getWatchlist: () => jfetch<{ items: any[]; error?: string }>("/api/watchlist"),
-  getLatestRun: async (): Promise<RunResult | null> => {
+  getLatestRun: async (strategyId?: string): Promise<RunResult | null> => {
     try {
-      const data = await jfetch<{ run: RunResult | null }>("/api/runs/latest");
+      const qs = strategyId ? `?strategy_id=${encodeURIComponent(strategyId)}` : "";
+      const data = await jfetch<{ run: RunResult | null }>(`/api/runs/latest${qs}`);
       return data.run ?? null;
     } catch {
       return null;

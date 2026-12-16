@@ -118,3 +118,74 @@ def publish_run_to_cloudflare(
     resp = requests.post(url, json=_json_safe(payload), headers=_headers(), timeout=timeout)
     resp.raise_for_status()
     return True
+
+
+def sync_additional_strategies_to_cloudflare(
+    *,
+    watchlist: list[dict],
+    default_market: dict,
+    night: Optional[dict] = None,
+    night_note: Optional[str] = None,
+    skip_ids: tuple[str, ...] = ("default",),
+) -> list[str]:
+    """在每日排程跑完 default 後，利用已熱快取順便計算其餘內建策略並同步到 Cloudflare。
+
+    回傳成功同步的策略 ID 列表；未設定 Cloudflare 環境變數時直接回傳空列表。
+    """
+    if not is_cloudflare_configured():
+        return []
+
+    from . import loader
+    from .evaluate import evaluate
+    from .market import apply_market_filter, get_market_state
+    from .night_session import apply_night_filter
+
+    synced: list[str] = []
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    order = {"BUY": 0, "WATCH": 1, "SKIP": 2, "ERROR": 3}
+
+    for strategy in loader.list_strategies():
+        sid_strat = strategy.get("id", "")
+        if not sid_strat or sid_strat in skip_ids:
+            continue
+        if strategy.get("source") != "default":
+            continue
+
+        try:
+            params = strategy.get("params") or {}
+            market_filter_on = params.get("market_filter_enabled", True)
+            ma_period = int(params.get("market_filter_ma_period", 20))
+            if not market_filter_on:
+                st_market = {"bullish": True, "close": None, "ma20": None, "note": "已關閉大盤濾鏡"}
+            elif ma_period == 20:
+                st_market = default_market
+            else:
+                st_market = get_market_state(ma_period)
+
+            results = []
+            for row in watchlist:
+                r = evaluate(str(row["stock_id"]), row.get("name", ""), strategy=strategy)
+                if r:
+                    results.append(r)
+
+            downgraded = apply_market_filter(results, st_market) if market_filter_on else 0
+            night_downgraded = apply_night_filter(results, night) if night else 0
+            results.sort(key=lambda x: (order.get(x.get("action"), 4), -x.get("signal_score", 0)))
+
+            publish_run_to_cloudflare(
+                run_id=f"daily-{sid_strat}-{stamp}",
+                status="completed",
+                trigger_source="schedule",
+                strategy=strategy,
+                market=st_market,
+                night=night,
+                night_note=night_note,
+                watchlist=watchlist,
+                downgraded=downgraded + night_downgraded,
+                results=results,
+            )
+            synced.append(sid_strat)
+        except Exception as exc:
+            print(f"⚠️ 預跑策略 {sid_strat} 失敗（略過）: {exc}")
+
+    return synced
