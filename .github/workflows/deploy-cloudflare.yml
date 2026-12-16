@@ -1,0 +1,74 @@
+name: Deploy Web UI to Cloudflare Workers
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'web/**'
+      - 'cloudflare/**'
+      - '.github/workflows/deploy-cloudflare.yml'
+  workflow_dispatch:
+
+env:
+  CF_SEND_TELEMETRY: 'false'
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Build Next.js Web UI (Static Export)
+        working-directory: web
+        env:
+          NEXT_STATIC_EXPORT: 'true'
+        run: |
+          npm ci || npm install --no-audit --no-fund
+          npm run build
+
+      - name: Stage static assets into cloudflare/public
+        run: |
+          rm -rf cloudflare/public
+          mkdir -p cloudflare/public
+          cp -r web/out/. cloudflare/public/
+
+      - name: Install Cloudflare Worker dependencies
+        working-directory: cloudflare
+        run: npm install --no-audit --no-fund
+
+      - name: Build Worker & generate binding types
+        working-directory: cloudflare
+        env:
+          GITHUB_OWNER: ${{ github.repository_owner }}
+          GITHUB_REPO: ${{ github.event.repository.name }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+        run: |
+          npx cf build
+          npx tsc --noEmit
+
+      - name: Dry-run deploy verification
+        working-directory: cloudflare
+        env:
+          GITHUB_OWNER: ${{ github.repository_owner }}
+          GITHUB_REPO: ${{ github.event.repository.name }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+        run: npx cf deploy --prebuilt --mode production --dry-run
+
+      - name: Deploy to Cloudflare Workers (*.workers.dev)
+        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        working-directory: cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GITHUB_OWNER: ${{ github.repository_owner }}
+          GITHUB_REPO: ${{ github.event.repository.name }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+        run: npx cf deploy --prebuilt --mode production

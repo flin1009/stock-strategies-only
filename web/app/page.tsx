@@ -10,6 +10,7 @@ export default function Dashboard() {
   const [market, setMarket] = useState<any>(null);
   const [watchCount, setWatchCount] = useState<number | null>(null);
   const [running, setRunning] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [run, setRun] = useState<RunResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -21,19 +22,23 @@ export default function Dashboard() {
     });
     api.getMarket().then(setMarket).catch(() => setMarket(null));
     api.getWatchlist().then((w) => setWatchCount(w.items?.length ?? 0)).catch(() => setWatchCount(null));
+    api.getLatestRun().then((r) => {
+      if (r) setRun(r);
+    });
   }, []);
 
   async function doRun() {
     setRunning(true);
     setError(null);
-    setRun(null);
+    setStatusMsg("執行中…可能要一兩分鐘");
     try {
-      const r = await api.run(picked);
+      const r = await api.runAndWait(picked, { onProgress: setStatusMsg });
       setRun(r);
     } catch (e: any) {
       setError(e.message);
     } finally {
       setRunning(false);
+      setStatusMsg(null);
     }
   }
 
@@ -92,7 +97,7 @@ export default function Dashboard() {
             )}
           </div>
           <button onClick={doRun} disabled={running || !picked} className="btn-primary h-10">
-            {running ? "執行中…可能要一兩分鐘" : "▶ 執行"}
+            {running ? (statusMsg || "執行中…可能要一兩分鐘") : "▶ 執行"}
           </button>
         </div>
         {error && <div className="text-sm text-err mt-3">錯誤：{error}</div>}
@@ -101,7 +106,14 @@ export default function Dashboard() {
       {run && (
         <div className="card">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="font-medium">執行結果</h2>
+            <div>
+              <h2 className="font-medium">
+                執行結果{run.strategy?.name ? ` · ${run.strategy.name}` : ""}
+              </h2>
+              {run.generated_at && (
+                <div className="text-xs text-muted mt-0.5">更新時間：{run.generated_at}</div>
+              )}
+            </div>
             <div className="flex gap-2 text-xs">
               <span className="badge-buy">BUY {run.summary.buy}</span>
               <span className="badge-watch">WATCH {run.summary.watch}</span>
@@ -110,6 +122,9 @@ export default function Dashboard() {
             </div>
           </div>
           <div className="text-xs text-muted mb-3">{run.market.note}</div>
+          {run.night_note && (
+            <div className="text-xs text-muted mb-3">🌙 {run.night_note}</div>
+          )}
           <div className="space-y-2">
             {run.results.filter((r) => r.action !== "ERROR").map((r) => (
               <div key={r.stock_id} className="bg-panel2 border border-line rounded-lg p-3 flex items-center gap-3">

@@ -36,6 +36,7 @@ from stock_strategies.night_session import (
     night_filter_note,
 )
 from stock_strategies.performance import update_performance, summary as perf_summary
+from stock_strategies.cloud_ingest import publish_run_to_cloudflare
 
 
 REQUIRED_ENV = [
@@ -130,6 +131,25 @@ def main():
     # 8. 若有累積的成績單，額外推一則摘要
     if stats and stats["count"] >= 5:
         send_telegram(_format_perf_message(stats))
+
+    # 9. 若有設定 Cloudflare Worker，將今日結果與大盤狀態同步上去（0元 Web UI 使用）
+    try:
+        synced = publish_run_to_cloudflare(
+            run_id=f"daily-{datetime.now().strftime('%Y%m%d-%H%M%S')}",
+            status="completed",
+            trigger_source="schedule",
+            strategy={"id": "default", "name": "預設策略 V3.2"},
+            market=market,
+            night=night,
+            night_note=night_note,
+            watchlist=watchlist,
+            downgraded=downgraded + night_downgraded,
+            results=results,
+        )
+        if synced:
+            print("☁️ 已同步今日選股報告至 Cloudflare")
+    except Exception as e:
+        print(f"⚠️ 同步 Cloudflare 失敗（不影響主流程）: {e}", file=sys.stderr)
 
     print("✅ 完成")
 

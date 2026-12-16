@@ -90,7 +90,7 @@ export default function AIStrategyPage() {
           <StrategyForm
             initial={draft}
             saveLabel="儲存到策略庫"
-            onSaved={(s) => router.push(`/strategies/${s.id}`)}
+            onSaved={(s) => router.push(`/strategies/detail?id=${encodeURIComponent(s.id)}`)}
           />
         </div>
       )}

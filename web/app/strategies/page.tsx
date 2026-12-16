@@ -77,7 +77,7 @@ export default function StrategiesPage() {
               <Field label="持有日" value={s.params?.hold_days} />
             </div>
             <div className="flex gap-2 mt-4 pt-4 border-t border-line">
-              <Link href={`/strategies/${s.id}`} className="btn-ghost flex-1">詳情 / 跑一次</Link>
+              <Link href={`/strategies/detail?id=${encodeURIComponent(s.id)}`} className="btn-ghost flex-1">詳情 / 跑一次</Link>
               <button
                 onClick={() => onDelete(s.id)}
                 className="btn-danger"

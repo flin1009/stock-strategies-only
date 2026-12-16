@@ -1,0 +1,87 @@
+name: Web / Telegram Triggered Strategy Run
+
+on:
+  workflow_dispatch:
+    inputs:
+      strategy_id:
+        description: 'Strategy ID to run'
+        required: true
+        default: 'default'
+        type: string
+      run_id:
+        description: 'Run ID created by Cloudflare Worker'
+        required: true
+        type: string
+      trigger_source:
+        description: 'Trigger source (web or telegram)'
+        required: false
+        default: 'web'
+        type: string
+      limit:
+        description: 'Optional stock limit'
+        required: false
+        default: '0'
+        type: string
+
+env:
+  TZ: Asia/Taipei
+
+jobs:
+  run-strategy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install deps
+        run: uv sync
+
+      - name: Cache market & FinMind data
+        uses: actions/cache@v4
+        with:
+          path: .cache
+          key: stock-cache-${{ github.run_id }}
+          restore-keys: |
+            stock-cache-
+
+      - name: Pull .cache from Cloudflare R2 (optional)
+        if: ${{ secrets.R2_ENDPOINT != '' && secrets.R2_BUCKET != '' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          mkdir -p .cache
+          aws s3 sync "s3://${{ secrets.R2_BUCKET }}/cache" .cache --endpoint-url "${{ secrets.R2_ENDPOINT }}" --only-show-errors || true
+
+      - name: Run strategy and publish to Cloudflare
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          GOOGLE_CREDS_JSON: ${{ secrets.GOOGLE_CREDS_JSON }}
+          CF_WORKER_URL: ${{ secrets.CF_WORKER_URL }}
+          CI_INGEST_SECRET: ${{ secrets.CI_INGEST_SECRET }}
+        run: |
+          uv run python scripts/ci_bridge.py \
+            --strategy-id "${{ inputs.strategy_id }}" \
+            --run-id "${{ inputs.run_id }}" \
+            --trigger-source "${{ inputs.trigger_source }}" \
+            --limit "${{ inputs.limit || '0' }}"
+
+      - name: Push .cache to Cloudflare R2 (optional)
+        if: ${{ success() && secrets.R2_ENDPOINT != '' && secrets.R2_BUCKET != '' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          aws s3 sync .cache "s3://${{ secrets.R2_BUCKET }}/cache" --endpoint-url "${{ secrets.R2_ENDPOINT }}" --only-show-errors
