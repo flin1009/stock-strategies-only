@@ -1,6 +1,6 @@
 import { sha256TimingSafeEqual } from "./crypto";
 import { ensureSchema } from "./db";
-import { getStrategyById } from "./strategies_api";
+import { getStrategyById, listAutoSyncStrategies } from "./strategies_api";
 
 type DbRunRow = {
   run_id: string;
@@ -25,12 +25,37 @@ type DbMarketRow = {
   updated_at: string;
 };
 
+type StoredRunResult = {
+  strategy: { id: string; name: string };
+  market: Record<string, unknown>;
+  downgraded: number;
+  summary: { total: number; buy: number; watch: number; skip: number; error: number };
+  results: Array<{
+    stock_id: string;
+    name?: string;
+    action?: string;
+    signal_score?: number;
+    entry_price?: number;
+    stop_loss_price?: number;
+    target_price?: number;
+    risk_reward_ratio?: number;
+    data_date?: string;
+    [k: string]: unknown;
+  }>;
+  night_note?: string;
+  data_date?: string;
+  generated_at?: string;
+};
+
 export async function dispatchGitHubRun(
   env: Env,
   options: {
-    strategyId: string;
-    runId: string;
+    jobType?: "strategy" | "watchlist_add" | "watchlist_remove";
+    strategyId?: string;
+    runId?: string;
     limit?: number;
+    stockId?: string;
+    stockName?: string;
     triggerSource: "web" | "telegram";
   }
 ): Promise<void> {
@@ -46,12 +71,19 @@ export async function dispatchGitHubRun(
   )}/dispatches`;
 
   const inputs: Record<string, string> = {
-    strategy_id: options.strategyId,
-    run_id: options.runId,
+    job_type: options.jobType || "strategy",
+    strategy_id: options.strategyId || "default",
+    run_id: options.runId || `wl-${Date.now()}`,
     trigger_source: options.triggerSource,
   };
   if (options.limit && options.limit > 0) {
     inputs.limit = String(options.limit);
+  }
+  if (options.stockId) {
+    inputs.stock_id = options.stockId;
+  }
+  if (options.stockName) {
+    inputs.stock_name = options.stockName;
   }
 
   const res = await fetch(url, {
@@ -94,6 +126,7 @@ export async function queueStrategyRun(
 
   try {
     await dispatchGitHubRun(env, {
+      jobType: "strategy",
       strategyId: strategy.id,
       runId,
       limit: options.limit,
@@ -175,10 +208,138 @@ export async function handleGetWatchlist(env: Env): Promise<Response> {
   return Response.json({ items: JSON.parse(row.watchlist_json || "[]") });
 }
 
-function loadRunPayload(row: DbRunRow): unknown | null {
+export async function mutateWatchlist(
+  env: Env,
+  options: {
+    op: "add" | "remove";
+    stockId: string;
+    name?: string;
+    triggerSource: "web" | "telegram";
+  }
+): Promise<{ status: string; items: Array<Record<string, unknown>> }> {
+  await ensureSchema(env.DB);
+  const stockId = options.stockId.trim();
+  if (!/^[0-9A-Za-z]{4,8}$/.test(stockId)) {
+    throw new Error(`無效的股票代號: ${stockId}`);
+  }
+
+  const row = await env.DB.prepare(
+    "SELECT market_json, night_json, watchlist_json, updated_at FROM market_state WHERE id = 'current'"
+  ).first<DbMarketRow>();
+
+  const items: Array<Record<string, unknown>> = row
+    ? (JSON.parse(row.watchlist_json || "[]") as Array<Record<string, unknown>>)
+    : [];
+
+  let status = "";
+  const idx = items.findIndex((it) => String(it.stock_id || "").trim() === stockId);
+  if (options.op === "add") {
+    if (idx >= 0) {
+      status = "exists";
+      if (options.name?.trim() && !items[idx].name) {
+        items[idx].name = options.name.trim();
+      }
+      items[idx].enabled = "TRUE";
+    } else {
+      items.push({
+        stock_id: stockId,
+        name: (options.name || "").trim(),
+        category: "",
+        enabled: "TRUE",
+      });
+      status = "added";
+    }
+  } else {
+    if (idx >= 0) {
+      items.splice(idx, 1);
+      status = "disabled";
+    } else {
+      status = "not_found";
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const marketJson =
+    row?.market_json ||
+    JSON.stringify({ bullish: true, close: null, ma20: null, note: "等待同步" });
+
+  await env.DB.prepare(
+    `INSERT INTO market_state (id, market_json, night_json, watchlist_json, updated_at)
+     VALUES ('current', ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       watchlist_json = excluded.watchlist_json,
+       updated_at = excluded.updated_at`
+  )
+    .bind(marketJson, row?.night_json ?? null, JSON.stringify(items), nowIso)
+    .run();
+
+  await dispatchGitHubRun(env, {
+    jobType: options.op === "add" ? "watchlist_add" : "watchlist_remove",
+    stockId,
+    stockName: options.name?.trim() || "",
+    triggerSource: options.triggerSource,
+  });
+
+  return { status, items };
+}
+
+export async function handleWatchlistAdd(request: Request, env: Env): Promise<Response> {
+  let body: { stock_id?: string; name?: string };
+  try {
+    body = (await request.json()) as { stock_id?: string; name?: string };
+  } catch {
+    return Response.json({ detail: "JSON 格式錯誤" }, { status: 400 });
+  }
+  const stockId = (body.stock_id || "").trim();
+  if (!stockId) {
+    return Response.json({ detail: "缺少 stock_id" }, { status: 400 });
+  }
+  try {
+    const res = await mutateWatchlist(env, {
+      op: "add",
+      stockId,
+      name: body.name,
+      triggerSource: "web",
+    });
+    return Response.json(res);
+  } catch (err) {
+    return Response.json(
+      { detail: err instanceof Error ? err.message : String(err) },
+      { status: 400 }
+    );
+  }
+}
+
+export async function handleWatchlistRemove(request: Request, env: Env): Promise<Response> {
+  let body: { stock_id?: string };
+  try {
+    body = (await request.json()) as { stock_id?: string };
+  } catch {
+    return Response.json({ detail: "JSON 格式錯誤" }, { status: 400 });
+  }
+  const stockId = (body.stock_id || "").trim();
+  if (!stockId) {
+    return Response.json({ detail: "缺少 stock_id" }, { status: 400 });
+  }
+  try {
+    const res = await mutateWatchlist(env, {
+      op: "remove",
+      stockId,
+      triggerSource: "web",
+    });
+    return Response.json(res);
+  } catch (err) {
+    return Response.json(
+      { detail: err instanceof Error ? err.message : String(err) },
+      { status: 400 }
+    );
+  }
+}
+
+function loadRunPayload(row: DbRunRow): StoredRunResult | null {
   if (!row.result_json) return null;
   try {
-    return JSON.parse(row.result_json);
+    return JSON.parse(row.result_json) as StoredRunResult;
   } catch {
     return null;
   }
@@ -189,7 +350,7 @@ export async function getLatestCompletedRun(
   strategyId?: string
 ): Promise<{
   row: DbRunRow;
-  result: unknown | null;
+  result: StoredRunResult | null;
 } | null> {
   await ensureSchema(env.DB);
   const stmt = strategyId
@@ -223,6 +384,171 @@ export async function handleGetLatestRun(request: Request, env: Env): Promise<Re
   const strategyId = url.searchParams.get("strategy_id")?.trim() || undefined;
   const latest = await getLatestCompletedRun(env, strategyId);
   return Response.json({ run: latest?.result ?? null });
+}
+
+export async function handleGetConsensus(env: Env): Promise<Response> {
+  await ensureSchema(env.DB);
+  const { results: stratRows } = await env.DB.prepare(
+    "SELECT id, name, source, auto_sync FROM strategies ORDER BY id ASC"
+  ).all<{ id: string; name: string; source: string; auto_sync: number }>();
+
+  const { results: latestRows } = await env.DB.prepare(
+    `SELECT r.strategy_id, r.strategy_name, r.result_json, r.completed_at
+     FROM runs r
+     WHERE r.status = 'completed'
+       AND r.result_json IS NOT NULL
+       AND r.run_id = (
+         SELECT r2.run_id FROM runs r2
+         WHERE r2.status = 'completed'
+           AND r2.result_json IS NOT NULL
+           AND r2.strategy_id = r.strategy_id
+         ORDER BY r2.completed_at DESC, r2.created_at DESC
+         LIMIT 1
+       )`
+  ).all<{
+    strategy_id: string;
+    strategy_name: string;
+    result_json: string;
+    completed_at: string | null;
+  }>();
+
+  const rowMap = new Map<string, (typeof latestRows)[number]>();
+  for (const r of latestRows) rowMap.set(r.strategy_id, r);
+
+  const strategiesMeta: Array<{
+    id: string;
+    name: string;
+    data_date?: string;
+    completed_at?: string | null;
+  }> = [];
+
+  type StockAgg = {
+    stock_id: string;
+    name: string;
+    buy_count: number;
+    watch_count: number;
+    skip_count: number;
+    score_sum: number;
+    score_cnt: number;
+    entry_price: number | null;
+    stop_loss_price: number | null;
+    target_price: number | null;
+    by_strategy: Record<
+      string,
+      { action: string; signal_score: number | null; data_date?: string }
+    >;
+  };
+
+  const stockMap = new Map<string, StockAgg>();
+
+  for (const s of stratRows) {
+    const runRow = rowMap.get(s.id);
+    if (!runRow) continue;
+    let parsed: StoredRunResult | null = null;
+    try {
+      parsed = JSON.parse(runRow.result_json) as StoredRunResult;
+    } catch {
+      continue;
+    }
+    if (!parsed?.results) continue;
+
+    strategiesMeta.push({
+      id: s.id,
+      name: s.name,
+      data_date: parsed.data_date,
+      completed_at: runRow.completed_at,
+    });
+
+    for (const item of parsed.results) {
+      if (!item.stock_id || item.action === "ERROR") continue;
+      const sid = String(item.stock_id);
+      let agg = stockMap.get(sid);
+      if (!agg) {
+        agg = {
+          stock_id: sid,
+          name: item.name || "",
+          buy_count: 0,
+          watch_count: 0,
+          skip_count: 0,
+          score_sum: 0,
+          score_cnt: 0,
+          entry_price: item.entry_price ?? null,
+          stop_loss_price: item.stop_loss_price ?? null,
+          target_price: item.target_price ?? null,
+          by_strategy: {},
+        };
+        stockMap.set(sid, agg);
+      }
+      if (!agg.name && item.name) agg.name = item.name;
+      if (agg.entry_price === null && item.entry_price != null) {
+        agg.entry_price = item.entry_price;
+        agg.stop_loss_price = item.stop_loss_price ?? null;
+        agg.target_price = item.target_price ?? null;
+      }
+
+      const action = item.action || "SKIP";
+      if (action === "BUY") agg.buy_count += 1;
+      else if (action === "WATCH") agg.watch_count += 1;
+      else agg.skip_count += 1;
+
+      const sc = typeof item.signal_score === "number" ? item.signal_score : null;
+      if (sc !== null) {
+        agg.score_sum += sc;
+        agg.score_cnt += 1;
+      }
+      agg.by_strategy[s.id] = {
+        action,
+        signal_score: sc,
+        data_date: item.data_date,
+      };
+    }
+  }
+
+  const stocks = Array.from(stockMap.values())
+    .map((a) => ({
+      stock_id: a.stock_id,
+      name: a.name,
+      buy_count: a.buy_count,
+      watch_count: a.watch_count,
+      skip_count: a.skip_count,
+      avg_score: a.score_cnt > 0 ? Math.round((a.score_sum / a.score_cnt) * 10) / 10 : 0,
+      entry_price: a.entry_price,
+      stop_loss_price: a.stop_loss_price,
+      target_price: a.target_price,
+      by_strategy: a.by_strategy,
+    }))
+    .sort(
+      (a, b) =>
+        b.buy_count - a.buy_count ||
+        b.watch_count - a.watch_count ||
+        b.avg_score - a.avg_score
+    );
+
+  return Response.json({ strategies: strategiesMeta, stocks });
+}
+
+export async function handleGetSnapshots(env: Env): Promise<Response> {
+  await ensureSchema(env.DB);
+  const { results } = await env.DB.prepare(
+    "SELECT key, data_json, updated_at FROM snapshots"
+  ).all<{ key: string; data_json: string; updated_at: string }>();
+
+  const out: Record<string, unknown> = {
+    premarket: null,
+    chips_streak: null,
+    performance: null,
+  };
+  for (const row of results) {
+    try {
+      out[row.key] = {
+        ...(JSON.parse(row.data_json) as Record<string, unknown>),
+        updated_at: row.updated_at,
+      };
+    } catch {
+      // ignore malformed snapshot
+    }
+  }
+  return Response.json(out);
 }
 
 export async function handleGetRunStatus(env: Env, runId: string): Promise<Response> {
@@ -280,6 +606,73 @@ export async function handleIngestGetStrategy(
   return Response.json(strategy);
 }
 
+export async function handleIngestAutoStrategies(
+  request: Request,
+  env: Env
+): Promise<Response> {
+  if (!(await authorizeIngest(request, env))) {
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  const strategies = await listAutoSyncStrategies(env.DB);
+  return Response.json({ strategies });
+}
+
+export async function handleIngestSnapshot(
+  request: Request,
+  env: Env
+): Promise<Response> {
+  if (!(await authorizeIngest(request, env))) {
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  let body: { key?: string; data?: unknown };
+  try {
+    body = (await request.json()) as { key?: string; data?: unknown };
+  } catch {
+    return Response.json({ detail: "JSON 格式錯誤" }, { status: 400 });
+  }
+
+  const key = (body.key || "").trim();
+  if (!key || !["premarket", "chips_streak", "performance", "watchlist"].includes(key)) {
+    return Response.json({ detail: "無效的 snapshot key" }, { status: 400 });
+  }
+
+  await ensureSchema(env.DB);
+  const nowIso = new Date().toISOString();
+
+  if (key === "watchlist") {
+    const existing = await env.DB.prepare(
+      "SELECT market_json, night_json FROM market_state WHERE id = 'current'"
+    ).first<{ market_json: string; night_json: string | null }>();
+    const marketJson =
+      existing?.market_json ||
+      JSON.stringify({ bullish: true, close: null, ma20: null, note: "等待同步" });
+
+    await env.DB.prepare(
+      `INSERT INTO market_state (id, market_json, night_json, watchlist_json, updated_at)
+       VALUES ('current', ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         watchlist_json = excluded.watchlist_json,
+         updated_at = excluded.updated_at`
+    )
+      .bind(marketJson, existing?.night_json ?? null, JSON.stringify(body.data ?? []), nowIso)
+      .run();
+    return Response.json({ ok: true, key });
+  }
+
+  await env.DB.prepare(
+    `INSERT INTO snapshots (key, data_json, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET
+       data_json = excluded.data_json,
+       updated_at = excluded.updated_at`
+  )
+    .bind(key, JSON.stringify(body.data ?? {}), nowIso)
+    .run();
+
+  return Response.json({ ok: true, key });
+}
+
 export async function handleIngestRun(request: Request, env: Env): Promise<Response> {
   if (!(await authorizeIngest(request, env))) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
@@ -297,6 +690,7 @@ export async function handleIngestRun(request: Request, env: Env): Promise<Respo
     summary?: Record<string, unknown>;
     results?: unknown[];
     night_note?: string;
+    data_date?: string;
     generated_at?: string;
     error?: string;
   };
@@ -329,6 +723,7 @@ export async function handleIngestRun(request: Request, env: Env): Promise<Respo
       },
       results: payload.results,
       night_note: payload.night_note,
+      data_date: payload.data_date,
       generated_at: payload.generated_at || nowIso,
     };
     resultJson = JSON.stringify(runResultObj);
@@ -373,7 +768,6 @@ export async function handleIngestRun(request: Request, env: Env): Promise<Respo
     .run();
 
   if (resultJson) {
-    // 每個策略至少保留最新 1 筆 + 全系統最近 50 筆完整 results JSON
     await env.DB.prepare(
       `UPDATE runs SET result_json = NULL
        WHERE result_json IS NOT NULL

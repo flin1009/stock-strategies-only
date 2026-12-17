@@ -14,6 +14,7 @@ const SCHEMA_STATEMENTS = [
     description TEXT NOT NULL DEFAULT '',
     source TEXT NOT NULL DEFAULT 'manual',
     params_json TEXT NOT NULL,
+    auto_sync INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
@@ -40,6 +41,11 @@ const SCHEMA_STATEMENTS = [
     watchlist_json TEXT NOT NULL DEFAULT '[]',
     updated_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS snapshots (
+    key TEXT PRIMARY KEY,
+    data_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
 ];
 
 export async function ensureSchema(db: D1Database): Promise<void> {
@@ -50,9 +56,31 @@ export async function ensureSchema(db: D1Database): Promise<void> {
   if (!check) {
     await db.batch(SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)));
   } else {
-    const cols = await db.prepare("PRAGMA table_info(runs)").all<{ name: string }>();
-    if (!cols.results.some((c) => c.name === "result_json")) {
+    const [runsCols, stratCols, snapTable] = await Promise.all([
+      db.prepare("PRAGMA table_info(runs)").all<{ name: string }>(),
+      db.prepare("PRAGMA table_info(strategies)").all<{ name: string }>(),
+      db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='snapshots'")
+        .first<{ name: string }>(),
+    ]);
+
+    if (!runsCols.results.some((c) => c.name === "result_json")) {
       await db.prepare("ALTER TABLE runs ADD COLUMN result_json TEXT").run();
+    }
+    if (!stratCols.results.some((c) => c.name === "auto_sync")) {
+      await db.prepare("ALTER TABLE strategies ADD COLUMN auto_sync INTEGER NOT NULL DEFAULT 0").run();
+      await db.prepare("UPDATE strategies SET auto_sync = 1 WHERE source = 'default'").run();
+    }
+    if (!snapTable) {
+      await db
+        .prepare(
+          `CREATE TABLE IF NOT EXISTS snapshots (
+            key TEXT PRIMARY KEY,
+            data_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )`
+        )
+        .run();
     }
   }
 
@@ -64,8 +92,8 @@ export async function ensureSchema(db: D1Database): Promise<void> {
     const stmts = BUILTIN_STRATEGIES.map((s) =>
       db
         .prepare(
-          `INSERT OR IGNORE INTO strategies (id, name, description, source, params_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
+          `INSERT OR IGNORE INTO strategies (id, name, description, source, params_json, auto_sync, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .bind(
           s.id,
@@ -73,6 +101,7 @@ export async function ensureSchema(db: D1Database): Promise<void> {
           s.description,
           s.source,
           JSON.stringify(s.params),
+          s.auto_sync ? 1 : 0,
           s.created_at,
           s.updated_at
         )

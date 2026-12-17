@@ -12,6 +12,7 @@ export default function StrategyForm({ initial, onSaved, saveLabel = "儲存到�
   const [defaults, setDefaults] = useState<Record<string, any> | null>(null);
   const [name, setName] = useState(initial?.name || "");
   const [description, setDescription] = useState(initial?.description || "");
+  const [autoSync, setAutoSync] = useState<boolean>(initial?.auto_sync ?? true);
   const [params, setParams] = useState<Record<string, any>>(initial?.params || {});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -27,6 +28,7 @@ export default function StrategyForm({ initial, onSaved, saveLabel = "儲存到�
     if (initial?.params) setParams(initial.params);
     if (initial?.name) setName(initial.name);
     if (initial?.description) setDescription(initial.description);
+    if (initial?.auto_sync !== undefined) setAutoSync(initial.auto_sync);
   }, [initial?.id]);
 
   if (!defaults) return <div className="card text-muted">載入預設參數中…</div>;
@@ -44,6 +46,7 @@ export default function StrategyForm({ initial, onSaved, saveLabel = "儲存到�
         name,
         description,
         source: initial?.source || "manual",
+        auto_sync: autoSync,
         params,
       });
       onSaved?.(s);
@@ -54,7 +57,11 @@ export default function StrategyForm({ initial, onSaved, saveLabel = "儲存到�
     }
   }
 
-  const weightSum = (params.weight_fundamental || 0) + (params.weight_technical || 0) + (params.weight_backtest || 0);
+  const weightSum =
+    (params.weight_chips || 0) +
+    (params.weight_fundamental || 0) +
+    (params.weight_technical || 0) +
+    (params.weight_backtest || 0);
   const weightOk = Math.abs(weightSum - 1) < 0.01;
 
   return (
@@ -69,6 +76,11 @@ export default function StrategyForm({ initial, onSaved, saveLabel = "儲存到�
           <textarea className="input min-h-[72px]" value={description} onChange={(e) => setDescription(e.target.value)}
             placeholder="一兩句話描述這個策略的目標與適用情境" />
         </div>
+        <BoolField
+          label="每日 18:19 排程自動預跑並更新至雲端 Dashboard"
+          value={autoSync}
+          onChange={setAutoSync}
+        />
       </div>
 
       <Section title="基本面門檻">
@@ -85,14 +97,27 @@ export default function StrategyForm({ initial, onSaved, saveLabel = "儲存到�
           onChange={(v) => setP("min_tech_score_for_signal", v)} />
       </Section>
 
-      <Section title="風險">
+      <Section title="風險與出場">
         <NumField label="停利 %" value={(params.target_return ?? 0) * 100} step={0.5}
           onChange={(v) => setP("target_return", v / 100)} />
         <NumField label="停損 %" value={(params.stop_loss ?? 0) * 100} step={0.5}
           onChange={(v) => setP("stop_loss", v / 100)} />
+        <div>
+          <label className="label">出場模式</label>
+          <select
+            className="input"
+            value={params.exit_mode || "fixed"}
+            onChange={(e) => setP("exit_mode", e.target.value)}
+          >
+            <option value="fixed">固定停利停損 / 到期出場 (fixed)</option>
+            <option value="ma20_3d">硬停損 + 跌破 20MA 連 3 日出場 (ma20_3d)</option>
+          </select>
+        </div>
       </Section>
 
-      <Section title={`評分加權（總和：${weightSum.toFixed(2)}${weightOk ? " ✓" : " ⚠ 應為 1.00"}）`}>
+      <Section title={`四維評分加權（總和：${weightSum.toFixed(2)}${weightOk ? " ✓" : " ⚠ 應為 1.00"}）`}>
+        <NumField label="籌碼面權重" value={params.weight_chips} step={0.05}
+          onChange={(v) => setP("weight_chips", v)} />
         <NumField label="基本面權重" value={params.weight_fundamental} step={0.05}
           onChange={(v) => setP("weight_fundamental", v)} />
         <NumField label="技術面權重" value={params.weight_technical} step={0.05}
@@ -111,6 +136,10 @@ export default function StrategyForm({ initial, onSaved, saveLabel = "儲存到�
         <BoolField label="KD 黃金交叉" value={params.use_kd_golden_cross} onChange={(v) => setP("use_kd_golden_cross", v)} />
         <BoolField label="MACD 多頭" value={params.use_macd_bullish} onChange={(v) => setP("use_macd_bullish", v)} />
         <BoolField label="量價型態加減分" value={params.use_volume_patterns} onChange={(v) => setP("use_volume_patterns", v)} />
+        <BoolField label="VCP 波動收縮突破" value={params.use_vcp_breakout} onChange={(v) => setP("use_vcp_breakout", v)} />
+        <BoolField label="僅 VCP 訊號才給 BUY" value={params.vcp_only_signal} onChange={(v) => setP("vcp_only_signal", v)} />
+        <BoolField label="布林開口趨勢起漲" value={params.use_bb_trend} onChange={(v) => setP("use_bb_trend", v)} />
+        <BoolField label="僅布林開口訊號才給 BUY" value={params.bb_only_signal} onChange={(v) => setP("bb_only_signal", v)} />
       </Section>
 
       <Section title="大盤濾鏡">
@@ -145,8 +174,11 @@ function NumField({ label, value, step, onChange }:
   return (
     <div>
       <label className="label">{label}</label>
-      <input type="number" step={step} className="input" value={value ?? ""}
-        onChange={(e) => onChange(parseFloat(e.target.value))} />
+      <input type="number" step={step} className="input" value={Number.isFinite(value) ? value : ""}
+        onChange={(e) => {
+          const v = parseFloat(e.target.value);
+          onChange(Number.isFinite(v) ? v : 0);
+        }} />
     </div>
   );
 }

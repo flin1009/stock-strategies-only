@@ -7,6 +7,7 @@ export type Strategy = {
   name: string;
   description?: string;
   source?: "default" | "manual" | "ai";
+  auto_sync?: boolean;
   created_at?: string;
   updated_at?: string;
   params: Record<string, any>;
@@ -18,6 +19,7 @@ export type RunResult = {
   downgraded: number;
   summary: { total: number; buy: number; watch: number; skip: number; error: number };
   results: any[];
+  data_date?: string;
   generated_at?: string;
   night_note?: string;
 };
@@ -30,6 +32,66 @@ export type AsyncRunStatus = {
   error?: string;
   created_at?: string;
   completed_at?: string;
+};
+
+export type ConsensusData = {
+  strategies: Array<{
+    id: string;
+    name: string;
+    data_date?: string;
+    completed_at?: string | null;
+  }>;
+  stocks: Array<{
+    stock_id: string;
+    name: string;
+    buy_count: number;
+    watch_count: number;
+    skip_count: number;
+    avg_score: number;
+    entry_price: number | null;
+    stop_loss_price: number | null;
+    target_price: number | null;
+    by_strategy: Record<
+      string,
+      { action: string; signal_score: number | null; data_date?: string }
+    >;
+  }>;
+};
+
+export type SnapshotsData = {
+  premarket: {
+    night?: {
+      date: string;
+      contract?: string;
+      close?: number;
+      spread?: number;
+      pct: number;
+      volume?: number;
+      label: string;
+      emoji: string;
+      bias: string;
+      direction: string;
+    } | null;
+    signals?: any[];
+    updated_at?: string;
+  } | null;
+  chips_streak: {
+    buy_records?: any[];
+    sell_records?: any[];
+    counts?: { wl_buy: number; mkt_buy: number; wl_sell: number; mkt_sell: number };
+    updated_at?: string;
+  } | null;
+  performance: {
+    summary?: {
+      count: number;
+      winrate_t20: number;
+      avg_t20: number;
+      hit_target: number;
+      hit_stop: number;
+    };
+    records?: any[];
+    updated_at?: string;
+  } | null;
 };
 
 async function jfetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -74,11 +136,35 @@ export const api = {
     }),
   getMarket: () => jfetch<any>("/api/market"),
   getWatchlist: () => jfetch<{ items: any[]; error?: string }>("/api/watchlist"),
+  addWatchlist: (stock_id: string, name?: string) =>
+    jfetch<{ status: string; items: any[] }>("/api/watchlist/add", {
+      method: "POST",
+      body: JSON.stringify({ stock_id, name }),
+    }),
+  removeWatchlist: (stock_id: string) =>
+    jfetch<{ status: string; items: any[] }>("/api/watchlist/remove", {
+      method: "POST",
+      body: JSON.stringify({ stock_id }),
+    }),
   getLatestRun: async (strategyId?: string): Promise<RunResult | null> => {
     try {
       const qs = strategyId ? `?strategy_id=${encodeURIComponent(strategyId)}` : "";
       const data = await jfetch<{ run: RunResult | null }>(`/api/runs/latest${qs}`);
       return data.run ?? null;
+    } catch {
+      return null;
+    }
+  },
+  getConsensus: async (): Promise<ConsensusData | null> => {
+    try {
+      return await jfetch<ConsensusData>("/api/runs/consensus");
+    } catch {
+      return null;
+    }
+  },
+  getSnapshots: async (): Promise<SnapshotsData | null> => {
+    try {
+      return await jfetch<SnapshotsData>("/api/snapshots");
     } catch {
       return null;
     }

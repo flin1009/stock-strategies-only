@@ -1,10 +1,11 @@
 """GitHub Actions / 遠端觸發橋接腳本。
 
-用途：由 Web UI 或 Telegram 觸發 workflow_dispatch 後執行指定策略，
-並把結果寫回 Cloudflare Worker (D1 + R2)。
+用途：由 Web UI 或 Telegram 觸發 workflow_dispatch 後執行指定策略或同步 Watchlist，
+並把結果寫回 Cloudflare Worker (D1)。
 
 範例：
   uv run python scripts/ci_bridge.py --strategy-id default --run-id run-123
+  uv run python scripts/ci_bridge.py --job-type watchlist_add --stock-id 2330 --stock-name 台積電
 """
 
 from __future__ import annotations
@@ -30,11 +31,42 @@ from stock_strategies import loader
 from stock_strategies.cloud_ingest import (
     fetch_strategy_from_cloudflare,
     publish_run_to_cloudflare,
+    publish_snapshot_to_cloudflare,
 )
 from stock_strategies.evaluate import evaluate
 from stock_strategies.market import apply_market_filter, get_market_state
 from stock_strategies.notify import format_messages, send_telegram
-from stock_strategies.sheet import read_watchlist
+from stock_strategies.sheet import (
+    add_to_watchlist,
+    read_watchlist,
+    remove_from_watchlist,
+)
+
+
+def run_watchlist_job(
+    *,
+    op: str,
+    stock_id: str,
+    stock_name: str = "",
+) -> int:
+    sid = stock_id.strip()
+    if not sid:
+        print("❌ 缺少 stock_id", file=sys.stderr)
+        return 1
+
+    if op == "watchlist_add":
+        res = add_to_watchlist(sid, stock_name.strip())
+    elif op == "watchlist_remove":
+        res = remove_from_watchlist(sid)
+    else:
+        print(f"❌ 未知的 watchlist op: {op}", file=sys.stderr)
+        return 1
+
+    print(f"📋 Google Sheet Watchlist 更新結果: {res}")
+    wl = read_watchlist()
+    publish_snapshot_to_cloudflare("watchlist", wl)
+    print(f"☁️ 已同步最新 Watchlist（{len(wl)} 檔）至 Cloudflare")
+    return 0
 
 
 def run_strategy_job(
@@ -115,12 +147,24 @@ def run_strategy_job(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="執行指定選股策略並回傳 Cloudflare Worker")
-    parser.add_argument("--strategy-id", required=True)
+    parser = argparse.ArgumentParser(description="執行指定選股策略或 Watchlist 同步並回傳 Cloudflare Worker")
+    parser.add_argument("--job-type", default="strategy", choices=["strategy", "watchlist_add", "watchlist_remove"])
+    parser.add_argument("--strategy-id", default="default")
     parser.add_argument("--run-id", default=f"ci-{int(time.time())}")
     parser.add_argument("--trigger-source", default="web")
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--stock-id", default="")
+    parser.add_argument("--stock-name", default="")
     args = parser.parse_args()
+
+    if args.job_type in ("watchlist_add", "watchlist_remove"):
+        sys.exit(
+            run_watchlist_job(
+                op=args.job_type,
+                stock_id=args.stock_id,
+                stock_name=args.stock_name,
+            )
+        )
 
     sys.exit(
         run_strategy_job(

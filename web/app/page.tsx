@@ -1,14 +1,32 @@
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { api, Strategy, RunResult } from "@/lib/api";
-import { ActionBadge, SourceBadge } from "@/components/ActionBadge";
+import {
+  api,
+  ConsensusData,
+  RunResult,
+  SnapshotsData,
+  Strategy,
+} from "@/lib/api";
+import { SourceBadge } from "@/components/ActionBadge";
+import StockResultRow from "@/components/StockResultRow";
+import {
+  ChipsStreakPanel,
+  ConsensusPanel,
+  PerformancePanel,
+  WatchlistPanel,
+} from "@/components/DashboardPanels";
+
+type TabKey = "signals" | "consensus" | "chips" | "performance" | "watchlist";
 
 export default function Dashboard() {
+  const [tab, setTab] = useState<TabKey>("signals");
   const [strategies, setStrategies] = useState<Strategy[]>([]);
   const [picked, setPicked] = useState<string>("default");
   const [market, setMarket] = useState<any>(null);
-  const [watchCount, setWatchCount] = useState<number | null>(null);
+  const [watchlist, setWatchlist] = useState<any[]>([]);
+  const [consensus, setConsensus] = useState<ConsensusData | null>(null);
+  const [snapshots, setSnapshots] = useState<SnapshotsData | null>(null);
   const [running, setRunning] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [loadingSaved, setLoadingSaved] = useState(false);
@@ -22,10 +40,11 @@ export default function Dashboard() {
       else if (d.strategies[0]) setPicked(d.strategies[0].id);
     });
     api.getMarket().then(setMarket).catch(() => setMarket(null));
-    api.getWatchlist().then((w) => setWatchCount(w.items?.length ?? 0)).catch(() => setWatchCount(null));
+    api.getWatchlist().then((w) => setWatchlist(w.items || [])).catch(() => setWatchlist([]));
+    api.getConsensus().then(setConsensus);
+    api.getSnapshots().then(setSnapshots);
   }, []);
 
-  // 切換策略時自動載入該策略最近一次已存結果，不需重複執行
   useEffect(() => {
     if (!picked) return;
     let cancelled = false;
@@ -47,6 +66,7 @@ export default function Dashboard() {
     try {
       const r = await api.runAndWait(picked, { onProgress: setStatusMsg });
       setRun(r);
+      api.getConsensus().then(setConsensus);
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -56,20 +76,23 @@ export default function Dashboard() {
   }
 
   const selected = strategies.find((s) => s.id === picked);
+  const night = snapshots?.premarket?.night;
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold">Dashboard</h1>
-        <p className="text-sm text-muted mt-1">切換策略可直接查看最新已算好的結果，或按執行立即重算。</p>
+        <p className="text-sm text-muted mt-1">
+          盤後選股、4 策略共振、夜盤預判、法人連買賣與實戰績效整合介面。
+        </p>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="card">
           <div className="text-xs text-muted">大盤狀態</div>
           {market ? (
             <>
-              <div className={"text-2xl font-semibold mt-2 " + (market.bullish ? "text-buy" : "text-err")}>
+              <div className={"text-xl font-semibold mt-2 " + (market.bullish ? "text-buy" : "text-err")}>
                 {market.bullish ? "🟢 多頭" : "🔴 空頭"}
               </div>
               <div className="text-xs text-muted mt-2 leading-relaxed">{market.note}</div>
@@ -78,100 +101,150 @@ export default function Dashboard() {
             <div className="text-muted mt-2 text-sm">載入中…</div>
           )}
         </div>
+
+        <div className="card">
+          <div className="text-xs text-muted">台指期夜盤（盤前預判）</div>
+          {night ? (
+            <>
+              <div className="text-xl font-semibold mt-2">
+                {night.emoji} {night.pct > 0 ? `+${night.pct.toFixed(2)}%` : `${night.pct.toFixed(2)}%`}（{night.label}）
+              </div>
+              <div className="text-xs text-muted mt-2 leading-relaxed">
+                {night.date} · {night.direction}
+              </div>
+            </>
+          ) : (
+            <div className="text-muted mt-2 text-xs leading-relaxed">
+              尚無夜盤快報（07:47 排程後自動更新）
+            </div>
+          )}
+        </div>
+
         <div className="card">
           <div className="text-xs text-muted">Watchlist</div>
-          <div className="text-2xl font-semibold mt-2">{watchCount ?? "—"} 檔</div>
-          <div className="text-xs text-muted mt-2">來自 Google Sheet</div>
+          <div className="text-xl font-semibold mt-2 font-mono">{watchlist.length} 檔</div>
+          <div className="text-xs text-muted mt-2">
+            <button
+              type="button"
+              onClick={() => setTab("watchlist")}
+              className="hover:text-text underline-offset-4 hover:underline"
+            >
+              管理觀察清單 →
+            </button>
+          </div>
         </div>
+
         <div className="card">
           <div className="text-xs text-muted">可用策略</div>
-          <div className="text-2xl font-semibold mt-2">{strategies.length}</div>
+          <div className="text-xl font-semibold mt-2 font-mono">{strategies.length}</div>
           <div className="text-xs text-muted mt-2">
-            <Link href="/strategies/ai" className="hover:text-text underline-offset-4 hover:underline">+ AI 生一個</Link>
+            <Link href="/strategies/ai" className="hover:text-text underline-offset-4 hover:underline">
+              + AI 生一個
+            </Link>
           </div>
         </div>
       </div>
 
-      <div className="card">
-        <h2 className="font-medium mb-4">選擇 / 執行策略</h2>
-        <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-3 items-end">
-          <div>
-            <label className="label">選擇策略</label>
-            <select className="input" value={picked} onChange={(e) => setPicked(e.target.value)}>
-              {strategies.map((s) => (
-                <option key={s.id} value={s.id}>{s.name}（{s.id}）</option>
-              ))}
-            </select>
-            {selected && (
-              <div className="flex items-center gap-2 mt-2 text-xs">
-                <SourceBadge source={selected.source} />
-                <span className="text-muted">{selected.description}</span>
-              </div>
-            )}
-          </div>
-          <button onClick={doRun} disabled={running || !picked} className="btn-primary h-10">
-            {running ? (statusMsg || "執行中…可能要一兩分鐘") : "▶ 執行"}
+      <div className="flex flex-wrap gap-2 border-b border-line pb-3">
+        {[
+          { key: "signals", label: "📊 策略選股" },
+          { key: "consensus", label: "🎯 多策略共振" },
+          { key: "chips", label: "🏦 籌碼連買/賣" },
+          { key: "performance", label: "📈 實戰績效" },
+          { key: "watchlist", label: "📋 觀察清單" },
+        ].map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            onClick={() => setTab(item.key as TabKey)}
+            className={
+              tab === item.key
+                ? "btn-primary text-xs"
+                : "btn-ghost text-xs"
+            }
+          >
+            {item.label}
           </button>
-        </div>
-        {error && <div className="text-sm text-err mt-3">錯誤：{error}</div>}
+        ))}
       </div>
 
-      {loadingSaved && !run && (
-        <div className="card text-sm text-muted">載入「{selected?.name || picked}」最新紀錄中…</div>
-      )}
-
-      {!loadingSaved && !run && selected && (
-        <div className="card text-sm text-muted">
-          「{selected.name}」目前尚無雲端執行紀錄，可點擊上方「▶ 執行」立即掃描（每日 18:19 排程後也會自動更新內建策略結果）。
-        </div>
-      )}
-
-      {run && (
-        <div className="card">
-          <div className="flex items-center justify-between mb-3">
-            <div>
-              <h2 className="font-medium">
-                執行結果{run.strategy?.name ? ` · ${run.strategy.name}` : ""}
-              </h2>
-              {run.generated_at && (
-                <div className="text-xs text-muted mt-0.5">
-                  更新時間：{new Date(run.generated_at).toLocaleString("zh-TW", { hour12: false })}
-                </div>
-              )}
+      {tab === "signals" && (
+        <div className="space-y-4">
+          <div className="card">
+            <h2 className="font-medium mb-4">選擇 / 執行策略</h2>
+            <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-3 items-end">
+              <div>
+                <label className="label">選擇策略</label>
+                <select className="input" value={picked} onChange={(e) => setPicked(e.target.value)}>
+                  {strategies.map((s) => (
+                    <option key={s.id} value={s.id}>{s.name}（{s.id}）</option>
+                  ))}
+                </select>
+                {selected && (
+                  <div className="flex items-center gap-2 mt-2 text-xs">
+                    <SourceBadge source={selected.source} />
+                    <span className="text-muted">{selected.description}</span>
+                  </div>
+                )}
+              </div>
+              <button onClick={doRun} disabled={running || !picked} className="btn-primary h-10">
+                {running ? (statusMsg || "執行中…可能要一兩分鐘") : "▶ 執行"}
+              </button>
             </div>
-            <div className="flex gap-2 text-xs">
-              <span className="badge-buy">BUY {run.summary.buy}</span>
-              <span className="badge-watch">WATCH {run.summary.watch}</span>
-              <span className="badge-skip">SKIP {run.summary.skip}</span>
-              {run.summary.error > 0 && <span className="badge-err">ERR {run.summary.error}</span>}
-            </div>
+            {error && <div className="text-sm text-err mt-3">錯誤：{error}</div>}
           </div>
-          <div className="text-xs text-muted mb-3">{run.market.note}</div>
-          {run.night_note && (
-            <div className="text-xs text-muted mb-3">🌙 {run.night_note}</div>
+
+          {loadingSaved && !run && (
+            <div className="card text-sm text-muted">載入「{selected?.name || picked}」最新紀錄中…</div>
           )}
-          <div className="space-y-2">
-            {run.results.filter((r) => r.action !== "ERROR").map((r) => (
-              <div key={r.stock_id} className="bg-panel2 border border-line rounded-lg p-3 flex items-center gap-3">
-                <ActionBadge action={r.action} />
-                <div className="font-mono w-16">{r.stock_id}</div>
-                <div className="flex-1 truncate">
-                  <div className="text-sm">{r.name}</div>
-                  <div className="text-xs text-muted">
-                    {r.components?.tech_signals?.join(" · ") || "—"}
+
+          {!loadingSaved && !run && selected && (
+            <div className="card text-sm text-muted">
+              「{selected.name}」目前尚無雲端執行紀錄，可點擊上方「▶ 執行」立即掃描。
+            </div>
+          )}
+
+          {run && (
+            <div className="card">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div>
+                  <h2 className="font-medium">
+                    執行結果{run.strategy?.name ? ` · ${run.strategy.name}` : ""}
+                  </h2>
+                  <div className="text-xs text-muted mt-0.5">
+                    {run.data_date ? `資料基準日：${run.data_date}` : ""}
+                    {run.data_date && run.generated_at ? " · " : ""}
+                    {run.generated_at
+                      ? `更新於 ${new Date(run.generated_at).toLocaleString("zh-TW", { hour12: false })}`
+                      : ""}
                   </div>
                 </div>
-                <div className="text-right">
-                  <div className="font-mono">{r.signal_score}</div>
-                  <div className="text-xs text-muted">
-                    勝率 {r.components?.backtest_winrate != null
-                      ? `${(r.components.backtest_winrate * 100).toFixed(0)}%` : "—"}
-                  </div>
+                <div className="flex gap-2 text-xs">
+                  <span className="badge-buy">BUY {run.summary.buy}</span>
+                  <span className="badge-watch">WATCH {run.summary.watch}</span>
+                  <span className="badge-skip">SKIP {run.summary.skip}</span>
+                  {run.summary.error > 0 && <span className="badge-err">ERR {run.summary.error}</span>}
                 </div>
               </div>
-            ))}
-          </div>
+              <div className="text-xs text-muted mb-3">{run.market.note}</div>
+              {run.night_note && (
+                <div className="text-xs text-muted mb-3">🌙 {run.night_note}</div>
+              )}
+              <div className="space-y-2">
+                {run.results.filter((r) => r.action !== "ERROR").map((r) => (
+                  <StockResultRow key={r.stock_id} r={r} />
+                ))}
+              </div>
+            </div>
+          )}
         </div>
+      )}
+
+      {tab === "consensus" && <ConsensusPanel data={consensus} />}
+      {tab === "chips" && <ChipsStreakPanel chips={snapshots?.chips_streak ?? null} />}
+      {tab === "performance" && <PerformancePanel perf={snapshots?.performance ?? null} />}
+      {tab === "watchlist" && (
+        <WatchlistPanel items={watchlist} onUpdated={(items) => setWatchlist(items)} />
       )}
     </div>
   );

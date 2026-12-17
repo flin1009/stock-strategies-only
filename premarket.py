@@ -19,6 +19,7 @@ except ImportError:
 from stock_strategies.night_session import get_night_session
 from stock_strategies.sheet import read_latest_signals
 from stock_strategies.notify import send_telegram, format_premarket
+from stock_strategies.cloud_ingest import publish_snapshot_to_cloudflare
 
 
 REQUIRED_ENV = [
@@ -58,6 +59,18 @@ def main():
     # 3. 發送 Telegram 盤前快報
     print("發送 Telegram 盤前快報...")
     send_telegram(format_premarket(night, signals))
+
+    # 4. 同步盤前夜盤快報至 Cloudflare（若已設定）
+    try:
+        recent_picks = [
+            s for s in signals
+            if str(s.get("action", "")).upper() in ("BUY", "WATCH")
+        ][:20]
+        if publish_snapshot_to_cloudflare("premarket", {"night": night, "signals": recent_picks}):
+            print("☁️ 已同步夜盤盤前快報至 Cloudflare")
+    except Exception as e:
+        print(f"⚠️ 同步夜盤快報至 Cloudflare 失敗: {e}", file=sys.stderr)
+
     print("✅ 完成")
 
 

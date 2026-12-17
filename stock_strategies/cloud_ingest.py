@@ -1,4 +1,4 @@
-"""將 GitHub Actions 選股結果同步回 Cloudflare Worker (/api/ingest/run)。
+"""將 GitHub Actions 選股結果、快照與策略同步回 Cloudflare Worker。
 
 僅在設定了 CF_WORKER_URL 與 CI_INGEST_SECRET 時啟用；未設定時直接略過，不影響既有流程。
 """
@@ -59,6 +59,16 @@ def fetch_strategy_from_cloudflare(strategy_id: str, timeout: int = 15) -> Optio
     return resp.json()
 
 
+def fetch_auto_strategies_from_cloudflare(timeout: int = 15) -> list[dict]:
+    """向 Cloudflare Worker 取得已勾選每日自動同步（auto_sync=1）的策略清單。"""
+    if not is_cloudflare_configured():
+        return []
+    url = f"{_base_url()}/api/ingest/auto-strategies"
+    resp = requests.get(url, headers=_headers(), timeout=timeout)
+    resp.raise_for_status()
+    return list(resp.json().get("strategies", []))
+
+
 def build_summary(results: list[dict]) -> dict[str, int]:
     return {
         "total": len(results),
@@ -67,6 +77,13 @@ def build_summary(results: list[dict]) -> dict[str, int]:
         "skip": sum(1 for r in results if r.get("action") == "SKIP"),
         "error": sum(1 for r in results if r.get("action") == "ERROR"),
     }
+
+
+def _infer_data_date(results: Optional[list[dict]]) -> Optional[str]:
+    if not results:
+        return None
+    dates = [str(r["data_date"])[:10] for r in results if r.get("data_date")]
+    return max(dates) if dates else None
 
 
 def publish_run_to_cloudflare(
@@ -81,6 +98,7 @@ def publish_run_to_cloudflare(
     watchlist: Optional[list[dict]] = None,
     downgraded: int = 0,
     results: Optional[list[dict]] = None,
+    data_date: Optional[str] = None,
     error: Optional[str] = None,
     timeout: int = 30,
 ) -> bool:
@@ -111,11 +129,33 @@ def publish_run_to_cloudflare(
     if results is not None:
         payload["results"] = results
         payload["summary"] = build_summary(results)
+    resolved_date = data_date or _infer_data_date(results)
+    if resolved_date:
+        payload["data_date"] = resolved_date
     if error is not None:
         payload["error"] = error
 
     url = f"{_base_url()}/api/ingest/run"
     resp = requests.post(url, json=_json_safe(payload), headers=_headers(), timeout=timeout)
+    resp.raise_for_status()
+    return True
+
+
+def publish_snapshot_to_cloudflare(
+    key: str,
+    data: Any,
+    timeout: int = 20,
+) -> bool:
+    """同步快照資料（premarket / chips_streak / performance / watchlist）到 D1。"""
+    if not is_cloudflare_configured():
+        return False
+    url = f"{_base_url()}/api/ingest/snapshot"
+    resp = requests.post(
+        url,
+        json=_json_safe({"key": key, "data": data}),
+        headers=_headers(),
+        timeout=timeout,
+    )
     resp.raise_for_status()
     return True
 
@@ -128,7 +168,7 @@ def sync_additional_strategies_to_cloudflare(
     night_note: Optional[str] = None,
     skip_ids: tuple[str, ...] = ("default",),
 ) -> list[str]:
-    """在每日排程跑完 default 後，利用已熱快取順便計算其餘內建策略並同步到 Cloudflare。
+    """在每日排程跑完 default 後，利用已熱快取計算其餘內建與自訂自動同步策略並上傳 Cloudflare。
 
     回傳成功同步的策略 ID 列表；未設定 Cloudflare 環境變數時直接回傳空列表。
     """
@@ -140,17 +180,25 @@ def sync_additional_strategies_to_cloudflare(
     from .market import apply_market_filter, get_market_state
     from .night_session import apply_night_filter
 
+    by_id: dict[str, dict] = {}
+    for s in loader.list_strategies():
+        sid = s.get("id", "")
+        if sid and sid not in skip_ids and s.get("source") == "default":
+            by_id[sid] = s
+
+    try:
+        for s in fetch_auto_strategies_from_cloudflare():
+            sid = s.get("id", "")
+            if sid and sid not in skip_ids:
+                by_id[sid] = s
+    except Exception as exc:
+        print(f"⚠️ 取得雲端自動同步策略清單失敗（改用內建策略）: {exc}")
+
     synced: list[str] = []
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     order = {"BUY": 0, "WATCH": 1, "SKIP": 2, "ERROR": 3}
 
-    for strategy in loader.list_strategies():
-        sid_strat = strategy.get("id", "")
-        if not sid_strat or sid_strat in skip_ids:
-            continue
-        if strategy.get("source") != "default":
-            continue
-
+    for sid_strat, strategy in by_id.items():
         try:
             params = strategy.get("params") or {}
             market_filter_on = params.get("market_filter_enabled", True)

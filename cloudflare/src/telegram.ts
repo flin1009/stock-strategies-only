@@ -1,6 +1,6 @@
 import { createLoginToken } from "./auth";
 import { sha256TimingSafeEqual } from "./crypto";
-import { getLatestCompletedRun, queueStrategyRun } from "./runs_api";
+import { getLatestCompletedRun, mutateWatchlist, queueStrategyRun } from "./runs_api";
 
 type TelegramUpdate = {
   message?: {
@@ -125,13 +125,69 @@ export async function handleTelegramWebhook(
     return Response.json({ ok: true });
   }
 
+  if (cmd === "/add") {
+    const stockId = args[0] || "";
+    const name = args.slice(1).join(" ");
+    if (!stockId) {
+      await sendTelegramReply(env.TELEGRAM_BOT_TOKEN, chatId, "用法：/add 2330 台積電");
+      return Response.json({ ok: true });
+    }
+    try {
+      const res = await mutateWatchlist(env, {
+        op: "add",
+        stockId,
+        name,
+        triggerSource: "telegram",
+      });
+      await sendTelegramReply(
+        env.TELEGRAM_BOT_TOKEN,
+        chatId,
+        res.status === "exists"
+          ? `ℹ️ ${stockId} 已在追蹤清單中，已同步確保啟用。`
+          : `✅ 已加入觀察清單：${stockId} ${name}（背景同步 Google Sheet 中）`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await sendTelegramReply(env.TELEGRAM_BOT_TOKEN, chatId, `❌ 加入失敗：${msg}`);
+    }
+    return Response.json({ ok: true });
+  }
+
+  if (cmd === "/del" || cmd === "/remove") {
+    const stockId = args[0] || "";
+    if (!stockId) {
+      await sendTelegramReply(env.TELEGRAM_BOT_TOKEN, chatId, "用法：/del 2330");
+      return Response.json({ ok: true });
+    }
+    try {
+      const res = await mutateWatchlist(env, {
+        op: "remove",
+        stockId,
+        triggerSource: "telegram",
+      });
+      await sendTelegramReply(
+        env.TELEGRAM_BOT_TOKEN,
+        chatId,
+        res.status === "not_found"
+          ? `ℹ️ 清單中沒有 ${stockId}，已觸發確認 Google Sheet 停用。`
+          : `🗑️ 已從觀察清單停用：${stockId}（背景同步 Google Sheet 中）`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await sendTelegramReply(env.TELEGRAM_BOT_TOKEN, chatId, `❌ 停用失敗：${msg}`);
+    }
+    return Response.json({ ok: true });
+  }
+
   await sendTelegramReply(
     env.TELEGRAM_BOT_TOKEN,
     chatId,
     "可用指令：\n" +
       "/web — 產生 5 分鐘單次有效的 Web UI 登入連結\n" +
       "/status — 查詢最新一次選股摘要\n" +
-      "/run [策略id] — 觸發 GitHub Actions 重跑指定策略（預設 default）"
+      "/run [策略id] — 觸發 GitHub Actions 重跑指定策略\n" +
+      "/add <代號> [名稱] — 新增標的到觀察清單\n" +
+      "/del <代號> — 從觀察清單停用標的"
   );
   return Response.json({ ok: true });
 }

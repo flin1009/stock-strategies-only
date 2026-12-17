@@ -269,8 +269,15 @@ def evaluate(stock_id: str, name: str, strategy: dict | None = None) -> Optional
         above_ma20 = latest["close"] > latest["ma20"] if pd.notna(latest["ma20"]) else False
         above_ma60 = latest["close"] > latest["ma60"] if pd.notna(latest["ma60"]) else False
 
+        data_date = (
+            str(latest["date"])[:10]
+            if "date" in px.columns and pd.notna(latest.get("date"))
+            else result["date"]
+        )
+
         result.update({
             "action": action,
+            "data_date": data_date,
             "signal_score": signal_score,
             "components": {
                 "is_etf": is_etf,

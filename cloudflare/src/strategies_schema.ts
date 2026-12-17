@@ -32,6 +32,7 @@ export type StrategyRecord = {
   name: string;
   description: string;
   source: "default" | "manual" | "ai";
+  auto_sync: boolean;
   created_at: string;
   updated_at: string;
   params: StrategyParams;
@@ -156,11 +157,19 @@ export function validateStrategy(
     (typeof data.created_at === "string" && data.created_at) ||
     nowIso;
 
+  const autoSync =
+    source === "default"
+      ? true
+      : data.auto_sync === undefined
+      ? false
+      : Boolean(data.auto_sync);
+
   return {
     id,
     name,
     description: typeof data.description === "string" ? data.description.trim() : "",
     source,
+    auto_sync: autoSync,
     created_at: createdAt,
     updated_at: nowIso,
     params: cleanParams,
@@ -174,6 +183,7 @@ export const BUILTIN_STRATEGIES: StrategyRecord[] = [
     description:
       "與 main.py 每日排程完全對齊的四維策略：EPS>2 & ROE>15 → 籌碼25% + 技術35%(含VCP與量價) + 基本面25% + 回測15%，總分 ≥65 且基本面通過且技術 ≥50 才 BUY。停損 -8% / 停利 +10%，持有 20 日。",
     source: "default",
+    auto_sync: true,
     created_at: "2026-04-09T00:00:00Z",
     updated_at: "2026-11-16T00:00:00Z",
     params: {
@@ -187,6 +197,7 @@ export const BUILTIN_STRATEGIES: StrategyRecord[] = [
     description:
       "適合資金保護優先的使用者：EPS>8、ROE>20，總分需 ≥75 才進場。停損縮為 -5%、停利 +8%，持有 15 日。",
     source: "default",
+    auto_sync: true,
     created_at: "2026-04-09T00:00:00Z",
     updated_at: "2026-04-09T00:00:00Z",
     params: {
@@ -211,6 +222,7 @@ export const BUILTIN_STRATEGIES: StrategyRecord[] = [
     description:
       "經近 5 年台股回測驗證改良版 VCP：Minervini Stage 2 趨勢樣板 (MA50>150>200) + 相對大盤強勢 (RS) + 彈性兩段波動收縮 + 帶量實體突破樞紐點 + 大盤 MA20 濾鏡。停損 -8% / 停利 +15%，持有 30 日。",
     source: "default",
+    auto_sync: true,
     created_at: "2026-11-16T00:00:00Z",
     updated_at: "2026-11-16T00:00:00Z",
     params: {
@@ -238,6 +250,7 @@ export const BUILTIN_STRATEGIES: StrategyRecord[] = [
     description:
       "經近 5 年 95 檔台股回測驗證（PF 2.70 / 賺賠比 4.99）：加權收盤 MACD 柱狀體剛翻正 + 昨日窄帶寬(<=15%)今日雙向開口放大 + 站上連3日上揚20MA + 大盤濾鏡。嚴守 -8% 初始硬停損，否則抱單直到跌破 20 日線連 3 日站不回出場。",
     source: "default",
+    auto_sync: true,
     created_at: "2026-11-17T00:00:00Z",
     updated_at: "2026-11-17T00:00:00Z",
     params: {

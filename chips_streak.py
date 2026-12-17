@@ -26,6 +26,7 @@ from stock_strategies.sheet import (
 )
 from stock_strategies.chips_scanner import scan_market_chips_streak
 from stock_strategies.notify import send_telegram, format_chips_streak
+from stock_strategies.cloud_ingest import publish_snapshot_to_cloudflare
 
 
 if sys.stdout and hasattr(sys.stdout, "reconfigure"):
@@ -128,6 +129,22 @@ def main():
         print("  → Telegram 推播發送成功")
     except Exception as e:
         print(f"⚠️ 發送 Telegram 失敗: {e}", file=sys.stderr)
+
+    try:
+        snapshot = {
+            "buy_records": buy_records[:40],
+            "sell_records": sell_records[:40],
+            "counts": {
+                "wl_buy": len(wl_buys),
+                "mkt_buy": len(mkt_buys),
+                "wl_sell": len(wl_sells),
+                "mkt_sell": len(mkt_sells),
+            },
+        }
+        if publish_snapshot_to_cloudflare("chips_streak", snapshot):
+            print("☁️ 已同步籌碼連買/賣晚報至 Cloudflare")
+    except Exception as e:
+        print(f"⚠️ 同步籌碼晚報至 Cloudflare 失敗: {e}", file=sys.stderr)
 
     print("✅ 全流程完成")
 

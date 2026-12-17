@@ -38,6 +38,7 @@ from stock_strategies.night_session import (
 from stock_strategies.performance import update_performance, summary as perf_summary
 from stock_strategies.cloud_ingest import (
     publish_run_to_cloudflare,
+    publish_snapshot_to_cloudflare,
     sync_additional_strategies_to_cloudflare,
 )
 
@@ -151,6 +152,15 @@ def main():
         )
         if synced:
             print("☁️ 已同步今日選股報告至 Cloudflare")
+            if stats is not None:
+                try:
+                    publish_snapshot_to_cloudflare(
+                        "performance",
+                        {"summary": stats, "records": updated_perf[-60:]},
+                    )
+                    print("☁️ 已同步 Performance 績效追蹤至 Cloudflare")
+                except Exception as pe:
+                    print(f"⚠️ 同步 Performance 至 Cloudflare 失敗: {pe}", file=sys.stderr)
             extra = sync_additional_strategies_to_cloudflare(
                 watchlist=watchlist,
                 default_market=market,
@@ -158,7 +168,7 @@ def main():
                 night_note=night_note,
             )
             if extra:
-                print(f"☁️ 已順便同步其餘內建策略: {', '.join(extra)}")
+                print(f"☁️ 已順便同步其餘策略: {', '.join(extra)}")
     except Exception as e:
         print(f"⚠️ 同步 Cloudflare 失敗（不影響主流程）: {e}", file=sys.stderr)
 

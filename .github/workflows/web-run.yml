@@ -3,14 +3,20 @@ name: Web / Telegram Triggered Strategy Run
 on:
   workflow_dispatch:
     inputs:
+      job_type:
+        description: 'Job type (strategy | watchlist_add | watchlist_remove)'
+        required: false
+        default: 'strategy'
+        type: string
       strategy_id:
         description: 'Strategy ID to run'
-        required: true
+        required: false
         default: 'default'
         type: string
       run_id:
         description: 'Run ID created by Cloudflare Worker'
-        required: true
+        required: false
+        default: 'manual'
         type: string
       trigger_source:
         description: 'Trigger source (web or telegram)'
@@ -21,6 +27,16 @@ on:
         description: 'Optional stock limit'
         required: false
         default: '0'
+        type: string
+      stock_id:
+        description: 'Stock ID for watchlist operation'
+        required: false
+        default: ''
+        type: string
+      stock_name:
+        description: 'Stock name for watchlist add'
+        required: false
+        default: ''
         type: string
 
 env:
@@ -64,7 +80,7 @@ jobs:
             aws s3 sync "s3://${R2_BUCKET}/cache" .cache --endpoint-url "${R2_ENDPOINT}" --only-show-errors || true
           fi
 
-      - name: Run strategy and publish to Cloudflare
+      - name: Run strategy or watchlist sync
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -75,10 +91,13 @@ jobs:
           CI_INGEST_SECRET: ${{ secrets.CI_INGEST_SECRET }}
         run: |
           uv run python scripts/ci_bridge.py \
-            --strategy-id "${{ inputs.strategy_id }}" \
-            --run-id "${{ inputs.run_id }}" \
-            --trigger-source "${{ inputs.trigger_source }}" \
-            --limit "${{ inputs.limit || '0' }}"
+            --job-type "${{ inputs.job_type || 'strategy' }}" \
+            --strategy-id "${{ inputs.strategy_id || 'default' }}" \
+            --run-id "${{ inputs.run_id || 'manual' }}" \
+            --trigger-source "${{ inputs.trigger_source || 'web' }}" \
+            --limit "${{ inputs.limit || '0' }}" \
+            --stock-id "${{ inputs.stock_id }}" \
+            --stock-name "${{ inputs.stock_name }}"
 
       - name: Push .cache to Cloudflare R2 (optional)
         if: success()

@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS strategies (
   description TEXT NOT NULL DEFAULT '',
   source TEXT NOT NULL DEFAULT 'manual',
   params_json TEXT NOT NULL,
+  auto_sync INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -44,5 +45,11 @@ CREATE TABLE IF NOT EXISTS market_state (
   market_json TEXT NOT NULL,
   night_json TEXT,
   watchlist_json TEXT NOT NULL DEFAULT '[]',
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS snapshots (
+  key TEXT PRIMARY KEY, -- 'premarket' | 'chips_streak' | 'performance'
+  data_json TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );

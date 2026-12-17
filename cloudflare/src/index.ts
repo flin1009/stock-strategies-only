@@ -6,13 +6,19 @@ import {
   renderLoginTransitionPage,
 } from "./auth";
 import {
+  handleGetConsensus,
   handleGetLatestRun,
   handleGetMarket,
   handleGetRunStatus,
+  handleGetSnapshots,
   handleGetWatchlist,
+  handleIngestAutoStrategies,
   handleIngestGetStrategy,
   handleIngestRun,
+  handleIngestSnapshot,
   handleTriggerRun,
+  handleWatchlistAdd,
+  handleWatchlistRemove,
 } from "./runs_api";
 import {
   deleteStrategy,
@@ -64,11 +70,23 @@ async function routeApi(
   if (pathname === "/api/watchlist" && method === "GET") {
     return handleGetWatchlist(env);
   }
+  if (pathname === "/api/watchlist/add" && method === "POST") {
+    return handleWatchlistAdd(request, env);
+  }
+  if (pathname === "/api/watchlist/remove" && method === "POST") {
+    return handleWatchlistRemove(request, env);
+  }
+  if (pathname === "/api/snapshots" && method === "GET") {
+    return handleGetSnapshots(env);
+  }
   if (pathname === "/api/run" && method === "POST") {
     return handleTriggerRun(request, env);
   }
   if (pathname === "/api/runs/latest" && method === "GET") {
     return handleGetLatestRun(request, env);
+  }
+  if (pathname === "/api/runs/consensus" && method === "GET") {
+    return handleGetConsensus(env);
   }
   if (pathname.startsWith("/api/runs/") && method === "GET") {
     const runId = decodeURIComponent(pathname.slice("/api/runs/".length));
@@ -94,6 +112,12 @@ export default {
       }
       if (pathname === "/api/ingest/run" && method === "POST") {
         return await handleIngestRun(request, env);
+      }
+      if (pathname === "/api/ingest/snapshot" && method === "POST") {
+        return await handleIngestSnapshot(request, env);
+      }
+      if (pathname === "/api/ingest/auto-strategies" && method === "GET") {
+        return await handleIngestAutoStrategies(request, env);
       }
       if (pathname.startsWith("/api/ingest/strategy/") && method === "GET") {
         const sid = decodeURIComponent(pathname.slice("/api/ingest/strategy/".length));
@@ -132,7 +156,6 @@ export default {
       // 5. 已登入靜態資產（Next.js static export）
       const assetRes = await env.ASSETS.fetch(request);
       if (assetRes.status === 404 && !pathname.includes(".")) {
-        // 支援直接刷新子頁如 /strategies 或 /strategies/detail
         const htmlUrl = new URL(url.toString());
         htmlUrl.pathname = pathname === "/" ? "/index.html" : `${pathname.replace(/\/+$/, "")}.html`;
         const htmlRes = await env.ASSETS.fetch(new Request(htmlUrl.toString(), request));

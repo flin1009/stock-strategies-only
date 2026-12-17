@@ -41,4 +41,6 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
           GOOGLE_CREDS_JSON: ${{ secrets.GOOGLE_CREDS_JSON }}
+          CF_WORKER_URL: ${{ secrets.CF_WORKER_URL }}
+          CI_INGEST_SECRET: ${{ secrets.CI_INGEST_SECRET }}
         run: uv run python premarket.py

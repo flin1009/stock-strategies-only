@@ -14,7 +14,7 @@ const AI_SYSTEM_PROMPT = `你是台股量化選股策略設計師。使用者會
 - 你只能回覆一份 JSON，不要 markdown code fence、不要說明文字、不要前後綴
 - 必須包含 \`name\`、\`description\`、\`params\` 三個頂層欄位
 - \`params\` 內所有鍵都必須來自下方白名單；型別必須正確
-- weight_fundamental + weight_technical + weight_backtest 加總應 ≈ 1
+- weight_chips + weight_fundamental + weight_technical + weight_backtest 加總應 ≈ 1
 - target_return 與 stop_loss 都是小數（例如 0.10 表示 10%）
 
 ## params 白名單與型別
@@ -27,6 +27,7 @@ const AI_SYSTEM_PROMPT = `你是台股量化選股策略設計師。使用者會
   "min_tech_score_for_signal": int,
   "target_return": float,
   "stop_loss": float,
+  "weight_chips": float,
   "weight_fundamental": float,
   "weight_technical": float,
   "weight_backtest": float,
@@ -37,15 +38,20 @@ const AI_SYSTEM_PROMPT = `你是台股量化選股策略設計師。使用者會
   "use_kd_golden_cross": bool,
   "use_macd_bullish": bool,
   "use_volume_patterns": bool,
+  "use_vcp_breakout": bool,
+  "vcp_only_signal": bool,
+  "use_bb_trend": bool,
+  "bb_only_signal": bool,
+  "exit_mode": "fixed" | "ma20_3d",
   "market_filter_enabled": bool,
   "market_filter_ma_period": int
 }
 
 ## 設計指引
-- 偏短線 / 動能 → backtest_years 2-3、hold_days 5-10、target +5~8%、stop -3~5%、技術權重高
+- 偏短線 / 動能 → backtest_years 2-3、hold_days 5-10、target +5~8%、stop -3~5%、技術與籌碼權重高
 - 偏存股 / 價值 → EPS/ROE 門檻提高、backtest_years 5、hold_days 60+、基本面權重高
 - 偏保守 → 基本面強制要過、min_total_score 75+、停損縮緊到 -3~5%
-- 偏激進 / 抓飆股 → 量價型態打開、技術權重 0.5+、target 拉到 +15~20%`;
+- 偏激進 / 抓飆股 / 突破 → 量價型態與 VCP 打開、技術權重 0.45+、target 拉到 +15~20%`;
 
 type DbStrategyRow = {
   id: string;
@@ -53,6 +59,7 @@ type DbStrategyRow = {
   description: string;
   source: "default" | "manual" | "ai";
   params_json: string;
+  auto_sync: number;
   created_at: string;
   updated_at: string;
 };
@@ -63,6 +70,7 @@ function rowToRecord(row: DbStrategyRow): StrategyRecord {
     name: row.name,
     description: row.description,
     source: row.source,
+    auto_sync: Boolean(row.auto_sync),
     created_at: row.created_at,
     updated_at: row.updated_at,
     params: JSON.parse(row.params_json) as StrategyParams,
@@ -76,7 +84,7 @@ export async function getStrategyById(
   await ensureSchema(db);
   const row = await db
     .prepare(
-      "SELECT id, name, description, source, params_json, created_at, updated_at FROM strategies WHERE id = ?"
+      "SELECT id, name, description, source, params_json, auto_sync, created_at, updated_at FROM strategies WHERE id = ?"
     )
     .bind(id)
     .first<DbStrategyRow>();
@@ -86,9 +94,19 @@ export async function getStrategyById(
 export async function listStrategies(env: Env): Promise<Response> {
   await ensureSchema(env.DB);
   const { results } = await env.DB.prepare(
-    "SELECT id, name, description, source, params_json, created_at, updated_at FROM strategies ORDER BY id ASC"
+    "SELECT id, name, description, source, params_json, auto_sync, created_at, updated_at FROM strategies ORDER BY id ASC"
   ).all<DbStrategyRow>();
   return Response.json({ strategies: results.map(rowToRecord) });
+}
+
+export async function listAutoSyncStrategies(db: D1Database): Promise<StrategyRecord[]> {
+  await ensureSchema(db);
+  const { results } = await db
+    .prepare(
+      "SELECT id, name, description, source, params_json, auto_sync, created_at, updated_at FROM strategies WHERE auto_sync = 1 ORDER BY id ASC"
+    )
+    .all<DbStrategyRow>();
+  return results.map(rowToRecord);
 }
 
 export function getStrategyDefaults(): Response {
@@ -129,13 +147,14 @@ export async function saveStrategy(request: Request, env: Env): Promise<Response
   }
 
   await env.DB.prepare(
-    `INSERT INTO strategies (id, name, description, source, params_json, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO strategies (id, name, description, source, params_json, auto_sync, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        name = excluded.name,
        description = excluded.description,
        source = excluded.source,
        params_json = excluded.params_json,
+       auto_sync = excluded.auto_sync,
        updated_at = excluded.updated_at`
   )
     .bind(
@@ -144,6 +163,7 @@ export async function saveStrategy(request: Request, env: Env): Promise<Response
       clean.description,
       clean.source,
       JSON.stringify(clean.params),
+      clean.auto_sync ? 1 : 0,
       clean.created_at,
       clean.updated_at
     )
