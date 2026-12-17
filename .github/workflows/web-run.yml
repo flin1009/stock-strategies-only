@@ -38,6 +38,16 @@ on:
         required: false
         default: ''
         type: string
+      stock_category:
+        description: 'Stock category for watchlist add'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: >-
+    ${{ inputs.job_type == 'strategy' && format('strategy-{0}', inputs.run_id) || 'watchlist-sync' }}
+  cancel-in-progress: false
 
 env:
   TZ: Asia/Taipei
@@ -97,7 +107,8 @@ jobs:
             --trigger-source "${{ inputs.trigger_source || 'web' }}" \
             --limit "${{ inputs.limit || '0' }}" \
             --stock-id "${{ inputs.stock_id }}" \
-            --stock-name "${{ inputs.stock_name }}"
+            --stock-name "${{ inputs.stock_name }}" \
+            --stock-category "${{ inputs.stock_category }}"
 
       - name: Push .cache to Cloudflare R2 (optional)
         if: success()

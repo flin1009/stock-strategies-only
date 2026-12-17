@@ -127,9 +127,10 @@ export async function handleTelegramWebhook(
 
   if (cmd === "/add") {
     const stockId = args[0] || "";
-    const name = args.slice(1).join(" ");
+    const name = args[1] || "";
+    const category = args[2] || "";
     if (!stockId) {
-      await sendTelegramReply(env.TELEGRAM_BOT_TOKEN, chatId, "用法：/add 2330 台積電");
+      await sendTelegramReply(env.TELEGRAM_BOT_TOKEN, chatId, "用法：/add 2330 台積電 [類股]");
       return Response.json({ ok: true });
     }
     try {
@@ -137,6 +138,7 @@ export async function handleTelegramWebhook(
         op: "add",
         stockId,
         name,
+        category,
         triggerSource: "telegram",
       });
       await sendTelegramReply(
@@ -144,7 +146,7 @@ export async function handleTelegramWebhook(
         chatId,
         res.status === "exists"
           ? `ℹ️ ${stockId} 已在追蹤清單中，已同步確保啟用。`
-          : `✅ 已加入觀察清單：${stockId} ${name}（背景同步 Google Sheet 中）`
+          : `✅ 已加入觀察清單：${stockId} ${name}${category ? ` (${category})` : ""}（背景同步 Google Sheet 中）`
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

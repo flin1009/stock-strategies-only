@@ -62,6 +62,7 @@ class StrategyIn(BaseModel):
     name: str
     description: Optional[str] = ""
     source: Optional[str] = "manual"
+    auto_sync: Optional[bool] = None
     params: dict[str, Any] = Field(default_factory=dict)
 
 

@@ -48,6 +48,7 @@ def run_watchlist_job(
     op: str,
     stock_id: str,
     stock_name: str = "",
+    stock_category: str = "",
 ) -> int:
     sid = stock_id.strip()
     if not sid:
@@ -55,7 +56,7 @@ def run_watchlist_job(
         return 1
 
     if op == "watchlist_add":
-        res = add_to_watchlist(sid, stock_name.strip())
+        res = add_to_watchlist(sid, stock_name.strip(), stock_category.strip())
     elif op == "watchlist_remove":
         res = remove_from_watchlist(sid)
     else:
@@ -98,6 +99,11 @@ def run_strategy_job(
             market_state = get_market_state(int(params.get("market_filter_ma_period", 20)))
         else:
             market_state = {"bullish": True, "close": None, "ma20": None, "note": "已關閉大盤濾鏡"}
+        try:
+            from stock_strategies.regime import get_regime_today
+            market_state["regime"] = get_regime_today()
+        except Exception:
+            market_state.setdefault("regime", "range")
 
         results = []
         for i, row in enumerate(wl, 1):
@@ -155,6 +161,7 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--stock-id", default="")
     parser.add_argument("--stock-name", default="")
+    parser.add_argument("--stock-category", default="")
     args = parser.parse_args()
 
     if args.job_type in ("watchlist_add", "watchlist_remove"):
@@ -163,6 +170,7 @@ def main() -> None:
                 op=args.job_type,
                 stock_id=args.stock_id,
                 stock_name=args.stock_name,
+                stock_category=args.stock_category,
             )
         )
 

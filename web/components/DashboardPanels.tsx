@@ -464,6 +464,7 @@ export function WatchlistPanel({
 }) {
   const [stockId, setStockId] = useState("");
   const [name, setName] = useState("");
+  const [category, setCategory] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -475,11 +476,12 @@ export function WatchlistPanel({
     setErr(null);
     setMsg(null);
     try {
-      const res = await api.addWatchlist(stockId.trim(), name.trim());
+      const res = await api.addWatchlist(stockId.trim(), name.trim(), category.trim());
       onUpdated(res.items);
       setMsg(`已送出新增 ${stockId.trim()}，正背景同步回 Google Sheet。`);
       setStockId("");
       setName("");
+      setCategory("");
     } catch (e: any) {
       setErr(e.message);
     } finally {
@@ -506,8 +508,8 @@ export function WatchlistPanel({
   return (
     <div className="space-y-4">
       <div className="card">
-        <h2 className="font-medium mb-3">新增觀察標的</h2>
-        <form onSubmit={onAdd} className="grid grid-cols-1 sm:grid-cols-[140px_1fr_auto] gap-3">
+        <h2 className="font-medium mb-3">新增或更新觀察標的</h2>
+        <form onSubmit={onAdd} className="grid grid-cols-1 sm:grid-cols-[120px_1fr_140px_auto] gap-3">
           <input
             className="input font-mono"
             placeholder="代號 (如 2330)"
@@ -519,6 +521,12 @@ export function WatchlistPanel({
             placeholder="名稱 (可選，如 台積電)"
             value={name}
             onChange={(e) => setName(e.target.value)}
+          />
+          <input
+            className="input"
+            placeholder="類股 (可選，如 AI)"
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
           />
           <button type="submit" disabled={busy || !stockId.trim()} className="btn-primary">
             {busy ? "處理中…" : "＋ 加入清單"}

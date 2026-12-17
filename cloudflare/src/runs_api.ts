@@ -56,6 +56,7 @@ export async function dispatchGitHubRun(
     limit?: number;
     stockId?: string;
     stockName?: string;
+    stockCategory?: string;
     triggerSource: "web" | "telegram";
   }
 ): Promise<void> {
@@ -84,6 +85,9 @@ export async function dispatchGitHubRun(
   }
   if (options.stockName) {
     inputs.stock_name = options.stockName;
+  }
+  if (options.stockCategory) {
+    inputs.stock_category = options.stockCategory;
   }
 
   const res = await fetch(url, {
@@ -214,6 +218,7 @@ export async function mutateWatchlist(
     op: "add" | "remove";
     stockId: string;
     name?: string;
+    category?: string;
     triggerSource: "web" | "telegram";
   }
 ): Promise<{ status: string; items: Array<Record<string, unknown>> }> {
@@ -239,12 +244,15 @@ export async function mutateWatchlist(
       if (options.name?.trim() && !items[idx].name) {
         items[idx].name = options.name.trim();
       }
+      if (options.category?.trim()) {
+        items[idx].category = options.category.trim();
+      }
       items[idx].enabled = "TRUE";
     } else {
       items.push({
         stock_id: stockId,
         name: (options.name || "").trim(),
-        category: "",
+        category: (options.category || "").trim(),
         enabled: "TRUE",
       });
       status = "added";
@@ -277,6 +285,7 @@ export async function mutateWatchlist(
     jobType: options.op === "add" ? "watchlist_add" : "watchlist_remove",
     stockId,
     stockName: options.name?.trim() || "",
+    stockCategory: options.category?.trim() || "",
     triggerSource: options.triggerSource,
   });
 
@@ -284,9 +293,9 @@ export async function mutateWatchlist(
 }
 
 export async function handleWatchlistAdd(request: Request, env: Env): Promise<Response> {
-  let body: { stock_id?: string; name?: string };
+  let body: { stock_id?: string; name?: string; category?: string };
   try {
-    body = (await request.json()) as { stock_id?: string; name?: string };
+    body = (await request.json()) as { stock_id?: string; name?: string; category?: string };
   } catch {
     return Response.json({ detail: "JSON 格式錯誤" }, { status: 400 });
   }
@@ -299,6 +308,7 @@ export async function handleWatchlistAdd(request: Request, env: Env): Promise<Re
       op: "add",
       stockId,
       name: body.name,
+      category: body.category,
       triggerSource: "web",
     });
     return Response.json(res);
@@ -566,20 +576,39 @@ export async function handleGetRunStatus(env: Env, runId: string): Promise<Respo
     return Response.json({ detail: `找不到執行紀錄 ${runId}` }, { status: 404 });
   }
 
+  // 防護：若 GitHub Actions 中斷未回報且超過 15 分鐘，標記為 failed 避免僵屍狀態
+  const RUN_TIMEOUT_MS = 15 * 60 * 1000;
+  let status = row.status;
+  let error = row.error ?? undefined;
+  let completedAt = row.completed_at ?? undefined;
+  if (
+    (status === "queued" || status === "running") &&
+    Date.now() - Date.parse(row.created_at) > RUN_TIMEOUT_MS
+  ) {
+    status = "failed";
+    error = "執行逾時（超過 15 分鐘未收到 GitHub Actions 回報）";
+    completedAt = new Date().toISOString();
+    await env.DB.prepare(
+      "UPDATE runs SET status = 'failed', error = ?, completed_at = ? WHERE run_id = ?"
+    )
+      .bind(error, completedAt, row.run_id)
+      .run();
+  }
+
   let result: unknown | undefined;
-  if (row.status === "completed") {
+  if (status === "completed") {
     const loaded = loadRunPayload(row);
     if (loaded) result = loaded;
   }
 
   return Response.json({
     run_id: row.run_id,
-    status: row.status,
+    status,
     strategy: { id: row.strategy_id, name: row.strategy_name },
     result,
-    error: row.error ?? undefined,
+    error,
     created_at: row.created_at,
-    completed_at: row.completed_at ?? undefined,
+    completed_at: completedAt,
   });
 }
 

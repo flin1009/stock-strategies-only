@@ -21,11 +21,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body>
         <div className="min-h-screen flex flex-col">
           <header className="border-b border-line">
-            <div className="max-w-6xl mx-auto px-6 py-3 flex items-center gap-6">
+            <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center gap-x-6 gap-y-2">
               <Link href="/" className="font-semibold tracking-wide">
                 📈 <span className="text-text">Stock Strategies</span>
               </Link>
-              <nav className="flex items-center gap-1 ml-2">
+              <nav className="flex flex-wrap items-center gap-1">
                 {navItems.map((n) => (
                   <Link
                     key={n.href}

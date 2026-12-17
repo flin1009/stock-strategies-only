@@ -19,6 +19,12 @@ import {
 
 type TabKey = "signals" | "consensus" | "chips" | "performance" | "watchlist";
 
+const REGIME_LABELS: Record<string, { text: string; cls: string }> = {
+  bull: { text: "Regime: 多頭 (bull)", cls: "text-buy border-buy/40" },
+  range: { text: "Regime: 盤整 (range)", cls: "text-watch border-watch/40" },
+  bear: { text: "Regime: 空頭 (bear)", cls: "text-err border-err/40" },
+};
+
 export default function Dashboard() {
   const [tab, setTab] = useState<TabKey>("signals");
   const [strategies, setStrategies] = useState<Strategy[]>([]);
@@ -31,6 +37,8 @@ export default function Dashboard() {
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [loadingSaved, setLoadingSaved] = useState(false);
   const [run, setRun] = useState<RunResult | null>(null);
+  const [actionFilter, setActionFilter] = useState<"all" | "bw" | "buy">("all");
+  const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -77,6 +85,20 @@ export default function Dashboard() {
 
   const selected = strategies.find((s) => s.id === picked);
   const night = snapshots?.premarket?.night;
+  const regimeInfo = market?.regime ? REGIME_LABELS[market.regime] : null;
+
+  const filteredResults = (run?.results || []).filter((r) => {
+    if (r.action === "ERROR") return false;
+    if (actionFilter === "buy" && r.action !== "BUY") return false;
+    if (actionFilter === "bw" && r.action !== "BUY" && r.action !== "WATCH") return false;
+    const q = query.trim().toLowerCase();
+    if (q) {
+      const sid = String(r.stock_id || "").toLowerCase();
+      const sname = String(r.name || "").toLowerCase();
+      if (!sid.includes(q) && !sname.includes(q)) return false;
+    }
+    return true;
+  });
 
   return (
     <div className="space-y-6">
@@ -89,7 +111,14 @@ export default function Dashboard() {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="card">
-          <div className="text-xs text-muted">大盤狀態</div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs text-muted">大盤狀態</div>
+            {regimeInfo && (
+              <span className={`text-[11px] px-2 py-0.5 rounded border ${regimeInfo.cls}`}>
+                {regimeInfo.text}
+              </span>
+            )}
+          </div>
           {market ? (
             <>
               <div className={"text-xl font-semibold mt-2 " + (market.bullish ? "text-buy" : "text-err")}>
@@ -230,10 +259,36 @@ export default function Dashboard() {
               {run.night_note && (
                 <div className="text-xs text-muted mb-3">🌙 {run.night_note}</div>
               )}
-              <div className="space-y-2">
-                {run.results.filter((r) => r.action !== "ERROR").map((r) => (
-                  <StockResultRow key={r.stock_id} r={r} />
+
+              <div className="flex flex-wrap items-center gap-2 mb-3">
+                {[
+                  { key: "all", label: "全部" },
+                  { key: "bw", label: "僅 BUY + WATCH" },
+                  { key: "buy", label: "僅 BUY" },
+                ].map((f) => (
+                  <button
+                    key={f.key}
+                    type="button"
+                    onClick={() => setActionFilter(f.key as "all" | "bw" | "buy")}
+                    className={actionFilter === f.key ? "btn-primary text-xs" : "btn-ghost text-xs"}
+                  >
+                    {f.label}
+                  </button>
                 ))}
+                <input
+                  className="input text-xs w-44 ml-auto"
+                  placeholder="搜尋代號 / 名稱…"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </div>
+
+              <div className="space-y-2">
+                {filteredResults.length === 0 ? (
+                  <div className="text-sm text-muted py-4 text-center">無符合篩選條件的標的</div>
+                ) : (
+                  filteredResults.map((r) => <StockResultRow key={r.stock_id} r={r} />)
+                )}
               </div>
             </div>
           )}

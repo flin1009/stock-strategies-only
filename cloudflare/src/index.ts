@@ -148,9 +148,16 @@ export default {
         return renderForbiddenPage();
       }
 
-      // 4. 已登入 API 請求
+      // 4. 已登入 API 請求（一律禁用快取，避免私人資料被暫存）
       if (pathname.startsWith("/api/")) {
-        return await routeApi(request, env, pathname);
+        const apiRes = await routeApi(request, env, pathname);
+        const headers = new Headers(apiRes.headers);
+        headers.set("Cache-Control", "no-store");
+        return new Response(apiRes.body, {
+          status: apiRes.status,
+          statusText: apiRes.statusText,
+          headers,
+        });
       }
 
       // 5. 已登入靜態資產（Next.js static export）

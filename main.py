@@ -66,7 +66,12 @@ def main():
     # 2. 取得大盤狀態（濾鏡）
     print("取得大盤狀態...")
     market = get_market_state()
-    print(f"  → {market['note']}")
+    try:
+        from stock_strategies.regime import get_regime_today
+        market["regime"] = get_regime_today()
+    except Exception:
+        market.setdefault("regime", "range")
+    print(f"  → {market['note']} (regime={market.get('regime', 'range')})")
 
     # 2b. 取得昨晚夜盤（情緒風控濾鏡）
     print("取得昨晚夜盤...")

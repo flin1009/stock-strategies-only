@@ -36,3 +36,20 @@ CONFIG = {
     "night_gap_big": 1.5,    # |漲跌幅| ≥ 1.5% → 大漲 / 大跌
     "night_gap_small": 0.5,  # 0.5 ~ 1.5% → 小漲 / 小跌；< 0.5% → 平盤
 }
+
+# ── V3.4 P3 回測引擎常數（交易成本與大盤 Regime）──
+COSTS = {
+    "fee_rate": 0.001425,      # 單邊手續費率（法定上限）
+    "fee_discount": 0.30,      # 券商折扣（3 折）
+    "tax_rate": 0.003,         # 證交稅（賣出單邊）
+    "slippage": 0.0015,        # 單邊滑價（0.15%）
+    "min_fee": 20.0,           # 最低手續費 20 元（供提醒用）
+}
+
+REGIME_PARAMS = {
+    "ma_fast": 20,
+    "ma_slow": 60,
+    "slope_win": 20,
+    "vol_win": 20,
+    "slope_eps": 0.0,
+}

@@ -7,6 +7,7 @@ export default function StockResultRow({ r }: { r: any }) {
   const comp = r.components || {};
   const val = comp.valuation || {};
   const trend = r.trend || {};
+  const bt2 = comp.backtest_v2 || null;
   const risks: string[] = Array.isArray(r.risk_notes) ? r.risk_notes : [];
 
   return (
@@ -106,6 +107,32 @@ export default function StockResultRow({ r }: { r: any }) {
               </span>
             </div>
           </div>
+
+          {bt2 && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-line/40 font-mono">
+              <div>
+                <span className="text-muted">V3.4 淨勝率({bt2.significance || "—"})：</span>
+                {bt2.winrate != null ? `${(bt2.winrate * 100).toFixed(0)}%` : "—"} ({bt2.samples ?? 0})
+              </div>
+              <div>
+                <span className="text-muted">Sharpe / MDD：</span>
+                {bt2.sharpe ?? "—"} /{" "}
+                <span className="text-err">
+                  {bt2.max_drawdown != null ? `${(bt2.max_drawdown * 100).toFixed(1)}%` : "—"}
+                </span>
+              </div>
+              <div>
+                <span className="text-muted">當前市況({bt2.current_regime})：</span>
+                {bt2.regime_winrate != null
+                  ? `${(bt2.regime_winrate * 100).toFixed(0)}% (${bt2.regime_samples ?? 0})`
+                  : "樣本不足"}
+              </div>
+              <div>
+                <span className="text-muted">樣本外 OOS：</span>
+                {bt2.oos_verdict ?? "—"}
+              </div>
+            </div>
+          )}
 
           {r.entry_rule && (
             <div className="text-muted">📌 操作規則：{r.entry_rule}</div>

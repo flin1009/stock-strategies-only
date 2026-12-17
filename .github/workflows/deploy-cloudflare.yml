@@ -25,6 +25,10 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: |
+            web/package-lock.json
+            cloudflare/package.json
 
       - name: Build Next.js Web UI (Static Export)
         working-directory: web

@@ -26,10 +26,10 @@ export default function StrategyForm({ initial, onSaved, saveLabel = "儲存到�
 
   useEffect(() => {
     if (initial?.params) setParams(initial.params);
-    if (initial?.name) setName(initial.name);
-    if (initial?.description) setDescription(initial.description);
+    if (initial?.name !== undefined) setName(initial.name || "");
+    if (initial?.description !== undefined) setDescription(initial.description || "");
     if (initial?.auto_sync !== undefined) setAutoSync(initial.auto_sync);
-  }, [initial?.id]);
+  }, [initial]);
 
   if (!defaults) return <div className="card text-muted">載入預設參數中…</div>;
 

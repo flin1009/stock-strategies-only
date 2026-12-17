@@ -112,11 +112,11 @@ def _ensure_watchlist_headers(ws) -> list[str]:
     return headers
 
 
-def add_to_watchlist(stock_id: str, name: str = "") -> dict:
+def add_to_watchlist(stock_id: str, name: str = "", category: str = "") -> dict:
     """加一檔到 Watchlist 分頁。
 
     若該 stock_id 已存在但 enabled=FALSE → 直接改回 TRUE（重啟用）
-    若已存在且 enabled=TRUE → 不重複加，回傳 status='exists'
+    若已存在且 enabled=TRUE → 不重複加，回傳 status='exists'（若傳入 category/name 則補齊）
     若不存在 → append 新 row（enabled=TRUE）
     """
     sh = get_gsheet()
@@ -125,23 +125,30 @@ def add_to_watchlist(stock_id: str, name: str = "") -> dict:
 
     sid_col = headers.index("stock_id") + 1  # gspread 是 1-based
     name_col = headers.index("name") + 1 if "name" in headers else None
+    cat_col = headers.index("category") + 1 if "category" in headers else None
     en_col = headers.index("enabled") + 1
 
     rows = _get_records_preserve_id(ws, id_col_idx=sid_col)
     for i, r in enumerate(rows, start=2):  # row 1 是 header
         if str(r.get("stock_id", "")).strip() == str(stock_id).strip():
+            if cat_col is not None and category.strip():
+                ws.update_cell(i, cat_col, category.strip())
+            if name_col is not None and name.strip() and not str(r.get("name", "")).strip():
+                ws.update_cell(i, name_col, name.strip())
             current = str(r.get("enabled", "")).upper()
             if current in ("TRUE", "1", "YES"):
                 return {
                     "status": "exists",
                     "stock_id": stock_id,
                     "name": r.get("name", name),
+                    "category": category.strip() or r.get("category", ""),
                 }
             ws.update_cell(i, en_col, "TRUE")
             return {
                 "status": "reenabled",
                 "stock_id": stock_id,
                 "name": r.get("name", name),
+                "category": category.strip() or r.get("category", ""),
             }
 
     # 不存在 → append
@@ -149,12 +156,14 @@ def add_to_watchlist(stock_id: str, name: str = "") -> dict:
     new_row[sid_col - 1] = str(stock_id)
     if name_col is not None:
         new_row[name_col - 1] = name
+    if cat_col is not None and category.strip():
+        new_row[cat_col - 1] = category.strip()
     new_row[en_col - 1] = "TRUE"
     try:
         ws.append_row(new_row, value_input_option="RAW")
     except TypeError:
         ws.append_row(new_row)
-    return {"status": "added", "stock_id": stock_id, "name": name}
+    return {"status": "added", "stock_id": stock_id, "name": name, "category": category.strip()}
 
 
 def remove_from_watchlist(stock_id: str) -> dict:

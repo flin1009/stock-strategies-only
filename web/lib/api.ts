@@ -136,10 +136,10 @@ export const api = {
     }),
   getMarket: () => jfetch<any>("/api/market"),
   getWatchlist: () => jfetch<{ items: any[]; error?: string }>("/api/watchlist"),
-  addWatchlist: (stock_id: string, name?: string) =>
+  addWatchlist: (stock_id: string, name?: string, category?: string) =>
     jfetch<{ status: string; items: any[] }>("/api/watchlist/add", {
       method: "POST",
-      body: JSON.stringify({ stock_id, name }),
+      body: JSON.stringify({ stock_id, name, category }),
     }),
   removeWatchlist: (stock_id: string) =>
     jfetch<{ status: string; items: any[] }>("/api/watchlist/remove", {

@@ -9,6 +9,8 @@ from .datasources import get_institutional, get_index_history
 from .exchange_data import get_market_valuation_map, get_market_recent_inst_map
 from .indicators import add_indicators, tech_score_at
 from .backtest import backtest
+from .backtest_v2 import backtest_v2
+from .regime import get_regime_series_for
 from .volume import detect_patterns, verdict as volume_verdict
 from .vcp import detect_vcp
 from .bb_trend import detect_bb_trend
@@ -55,16 +57,69 @@ def evaluate(stock_id: str, name: str, strategy: dict | None = None) -> Optional
         ts = tech_score_at(latest, params)
 
         index_df = pd.DataFrame()
-        if params.get("use_vcp_breakout", True) or params.get("vcp_only_signal"):
-            try:
-                index_df = get_index_history("TAIEX")
-            except Exception:
-                index_df = pd.DataFrame()
+        try:
+            index_df = get_index_history("TAIEX")
+        except Exception:
+            index_df = pd.DataFrame()
 
         bt_params = dict(params)
         if not index_df.empty:
             bt_params["_index_df"] = index_df
         bt = backtest(px, bt_params)
+
+        bt_v2_summary = None
+        try:
+            reg_series = (
+                get_regime_series_for(px, index_df)
+                if not index_df.empty
+                else pd.Series("range", index=px.index, dtype=object)
+            )
+            strategy_def = {
+                "entry": {"min_score": params["min_tech_score_for_signal"]},
+                "exit": {
+                    "target_return": params["target_return"],
+                    "stop_loss": params["stop_loss"],
+                    "hold_days": params["hold_days"],
+                    "exit_mode": params.get("exit_mode", "fixed"),
+                },
+                "legacy_params": bt_params,
+            }
+            bt2 = backtest_v2(strategy_def, px, reg_series, include_trades=False)
+            cur_reg = str(reg_series.iloc[-1]) if len(reg_series) else "range"
+            o2 = bt2["overall"]
+            reg2 = bt2["by_regime"].get(cur_reg) or {}
+            oos_verdict = (
+                ((bt2.get("oos") or {}).get("degradation") or {}).get("verdict")
+                or "INSUFFICIENT"
+            )
+            bt_v2_summary = {
+                "winrate": o2.get("winrate"),
+                "samples": o2.get("samples"),
+                "sharpe": o2.get("sharpe"),
+                "sortino": o2.get("sortino"),
+                "max_drawdown": o2.get("max_drawdown"),
+                "profit_factor": o2.get("profit_factor"),
+                "significance": o2.get("significance"),
+                "oos_verdict": oos_verdict,
+                "current_regime": cur_reg,
+                "regime_winrate": reg2.get("winrate"),
+                "regime_samples": reg2.get("samples"),
+                "regime_significance": reg2.get("significance"),
+                "by_regime": {
+                    k: {
+                        "winrate": v.get("winrate"),
+                        "samples": v.get("samples"),
+                        "sharpe": v.get("sharpe"),
+                        "max_drawdown": v.get("max_drawdown"),
+                        "significance": v.get("significance"),
+                    }
+                    for k, v in bt2["by_regime"].items()
+                },
+            }
+            if oos_verdict == "OVERFIT":
+                result["risk_notes"].append("V3.4 樣本外退化明顯，疑似過擬合")
+        except Exception:
+            bt_v2_summary = None
 
         if params["use_volume_patterns"]:
             vp = detect_patterns(px)
@@ -291,6 +346,7 @@ def evaluate(stock_id: str, name: str, strategy: dict | None = None) -> Optional
                 "chips_summary": chips_summary,
                 "backtest_winrate": round(shrunk_winrate, 3),
                 "backtest_samples": samples,
+                "backtest_v2": bt_v2_summary,
                 "volume_patterns": vp["patterns"],
                 "volume_details": vp["details"],
                 "volume_bonus": vp["bonus"],

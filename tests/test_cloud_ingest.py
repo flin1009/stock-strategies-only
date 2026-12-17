@@ -128,13 +128,13 @@ def test_ci_bridge_run_strategy_job_publishes_results(monkeypatch, mocker):
 
 def test_ci_bridge_watchlist_job_syncs_sheet_and_snapshot(mocker):
     add_mock = mocker.patch("scripts.ci_bridge.add_to_watchlist", return_value={"status": "added"})
-    mocker.patch("scripts.ci_bridge.read_watchlist", return_value=[{"stock_id": "2330", "name": "台積電"}])
+    mocker.patch("scripts.ci_bridge.read_watchlist", return_value=[{"stock_id": "2330", "name": "台積電", "category": "AI"}])
     snap_mock = mocker.patch("scripts.ci_bridge.publish_snapshot_to_cloudflare", return_value=True)
 
-    rc = run_watchlist_job(op="watchlist_add", stock_id="2330", stock_name="台積電")
+    rc = run_watchlist_job(op="watchlist_add", stock_id="2330", stock_name="台積電", stock_category="AI")
     assert rc == 0
-    add_mock.assert_called_once_with("2330", "台積電")
-    snap_mock.assert_called_once_with("watchlist", [{"stock_id": "2330", "name": "台積電"}])
+    add_mock.assert_called_once_with("2330", "台積電", "AI")
+    snap_mock.assert_called_once_with("watchlist", [{"stock_id": "2330", "name": "台積電", "category": "AI"}])
 
 
 def test_build_summary():
