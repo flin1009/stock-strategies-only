@@ -3,7 +3,16 @@ import { useState } from "react";
 import { api, ConsensusData, SnapshotsData } from "@/lib/api";
 import { ActionBadge } from "@/components/ActionBadge";
 
+const ACTION_RANK: Record<string, number> = {
+  BUY: 3,
+  WATCH: 2,
+  SKIP: 1,
+};
+
 export function ConsensusPanel({ data }: { data: ConsensusData | null }) {
+  const [sortBy, setSortBy] = useState<string>("buy_count");
+  const [sortDir, setSortDir] = useState<"desc" | "asc">("desc");
+
   if (!data || data.strategies.length === 0) {
     return (
       <div className="card text-sm text-muted">
@@ -12,13 +21,52 @@ export function ConsensusPanel({ data }: { data: ConsensusData | null }) {
     );
   }
 
+  function toggleSort(key: string) {
+    if (sortBy === key) {
+      setSortDir((d) => (d === "desc" ? "asc" : "desc"));
+    } else {
+      setSortBy(key);
+      setSortDir("desc");
+    }
+  }
+
+  const arrow = (key: string) =>
+    sortBy === key ? (sortDir === "desc" ? " ▼" : " ▲") : "";
+
+  const sortedStocks = [...data.stocks].sort((a, b) => {
+    const sign = sortDir === "desc" ? 1 : -1;
+    if (sortBy === "buy_count") {
+      return (
+        sign *
+        (b.buy_count - a.buy_count ||
+          b.watch_count - a.watch_count ||
+          b.avg_score - a.avg_score)
+      );
+    }
+    if (sortBy === "avg_score") {
+      return sign * (b.avg_score - a.avg_score);
+    }
+    const ca = a.by_strategy[sortBy];
+    const cb = b.by_strategy[sortBy];
+    if (!ca && !cb) return b.avg_score - a.avg_score;
+    if (!ca) return 1;
+    if (!cb) return -1;
+    const ra = ACTION_RANK[ca.action] ?? 0;
+    const rb = ACTION_RANK[cb.action] ?? 0;
+    if (ra !== rb) return sign * (rb - ra);
+    const sa = ca.signal_score ?? -1;
+    const sb = cb.signal_score ?? -1;
+    if (sa !== sb) return sign * (sb - sa);
+    return b.avg_score - a.avg_score;
+  });
+
   return (
     <div className="card space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="font-medium">多策略共振總覽（誰同時喊 BUY）</h2>
           <p className="text-xs text-muted mt-0.5">
-            彙整 {data.strategies.length} 套策略各自最新結果，依 BUY 次數與平均分數排序
+            彙整 {data.strategies.length} 套策略各自最新結果，點欄位標題可切換排序
           </p>
         </div>
       </div>
@@ -28,19 +76,55 @@ export function ConsensusPanel({ data }: { data: ConsensusData | null }) {
           <thead className="text-xs text-muted">
             <tr className="border-b border-line">
               <th className="text-left px-5 py-2">代號 / 名稱</th>
-              <th className="text-center px-2 py-2">BUY 票數</th>
-              <th className="text-right px-2 py-2">均分</th>
+              <th className="text-center px-2 py-2">
+                <button
+                  type="button"
+                  onClick={() => toggleSort("buy_count")}
+                  className={
+                    "hover:text-text select-none whitespace-nowrap " +
+                    (sortBy === "buy_count" ? "text-text font-semibold" : "")
+                  }
+                >
+                  BUY 票數{arrow("buy_count")}
+                </button>
+              </th>
+              <th className="text-right px-2 py-2">
+                <button
+                  type="button"
+                  onClick={() => toggleSort("avg_score")}
+                  className={
+                    "hover:text-text select-none whitespace-nowrap " +
+                    (sortBy === "avg_score" ? "text-text font-semibold" : "")
+                  }
+                >
+                  均分{arrow("avg_score")}
+                </button>
+              </th>
               {data.strategies.map((s) => (
                 <th key={s.id} className="text-center px-2 py-2 whitespace-nowrap">
-                  <div>{s.id}</div>
-                  {s.data_date && <div className="text-[10px] font-normal">{s.data_date}</div>}
+                  <button
+                    type="button"
+                    onClick={() => toggleSort(s.id)}
+                    className={
+                      "hover:text-text select-none " +
+                      (sortBy === s.id ? "text-text font-semibold" : "")
+                    }
+                  >
+                    <div>
+                      {s.id}
+                      {arrow(s.id)}
+                    </div>
+                    {s.data_date && (
+                      <div className="text-[10px] font-normal text-muted">{s.data_date}</div>
+                    )}
+                  </button>
                 </th>
               ))}
               <th className="text-right px-5 py-2 whitespace-nowrap">參考價 / 損 / 標</th>
             </tr>
           </thead>
           <tbody>
-            {data.stocks.map((st) => (
+            {sortedStocks.map((st) => (
               <tr key={st.stock_id} className="border-b border-line/50 hover:bg-panel2/50">
                 <td className="px-5 py-2.5">
                   <div className="font-mono">{st.stock_id}</div>
