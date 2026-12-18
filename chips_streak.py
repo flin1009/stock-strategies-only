@@ -70,6 +70,16 @@ def main():
     )
     buy_records = matched.get("buy_records", [])
     sell_records = matched.get("sell_records", [])
+    trading_days = matched.get("trading_days", [])
+    data_source = matched.get("data_source", "exchange")
+
+    if data_source == "unavailable" or len(trading_days) < 3:
+        print(
+            "❌ 無法取得足夠交易日籌碼資料（TWSE/TPEx 與 FinMind 備援皆不足 3 天），"
+            "中止同步以保留既有 Google Sheet 與 Cloudflare 晚報資料。",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     wl_buys = [r for r in buy_records if r.get("is_watchlist")]
     mkt_buys = [r for r in buy_records if not r.get("is_watchlist")]
@@ -134,6 +144,8 @@ def main():
         snapshot = {
             "buy_records": buy_records[:40],
             "sell_records": sell_records[:40],
+            "trading_days": trading_days,
+            "data_source": data_source,
             "counts": {
                 "wl_buy": len(wl_buys),
                 "mkt_buy": len(mkt_buys),

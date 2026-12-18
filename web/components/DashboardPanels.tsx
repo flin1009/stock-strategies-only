@@ -178,6 +178,8 @@ export function ChipsStreakPanel({
   chips: SnapshotsData["chips_streak"];
 }) {
   const [mode, setMode] = useState<"buy" | "sell">("buy");
+  const [onlyWatchlist, setOnlyWatchlist] = useState(false);
+  const [query, setQuery] = useState("");
 
   if (!chips) {
     return (
@@ -187,20 +189,38 @@ export function ChipsStreakPanel({
     );
   }
 
-  const rows = mode === "buy" ? chips.buy_records || [] : chips.sell_records || [];
+  const baseRows = mode === "buy" ? chips.buy_records || [] : chips.sell_records || [];
+  const q = query.trim().toLowerCase();
+  const rows = baseRows.filter((r: any) => {
+    if (onlyWatchlist && !r.is_watchlist) return false;
+    if (q) {
+      const sid = String(r.stock_id || "").toLowerCase();
+      const sname = String(r.name || "").toLowerCase();
+      if (!sid.includes(q) && !sname.includes(q)) return false;
+    }
+    return true;
+  });
+  const days = chips.trading_days || [];
 
   return (
     <div className="card space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-medium">全市場三大法人連買 / 連賣晚報</h2>
-          {chips.updated_at && (
-            <div className="text-xs text-muted mt-0.5">
-              更新於 {new Date(chips.updated_at).toLocaleString("zh-TW", { hour12: false })}
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-medium">全市場三大法人連買 / 連賣晚報</h2>
+            {chips.data_source === "finmind_watchlist" && (
+              <span className="text-[11px] px-2 py-0.5 rounded border border-watch/40 text-watch">
+                自選股備援模式
+              </span>
+            )}
+          </div>
+          <div className="text-xs text-muted mt-0.5">
+            {days.length > 0 && `區間：${days[0]} ~ ${days[days.length - 1]} · `}
+            {chips.updated_at &&
+              `更新於 ${new Date(chips.updated_at).toLocaleString("zh-TW", { hour12: false })}`}
+          </div>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setMode("buy")}
@@ -215,11 +235,28 @@ export function ChipsStreakPanel({
           >
             🔴 連續賣超 ({chips.sell_records?.length ?? 0})
           </button>
+          <button
+            type="button"
+            onClick={() => setOnlyWatchlist((v) => !v)}
+            className={onlyWatchlist ? "btn-primary text-xs" : "btn-ghost text-xs"}
+          >
+            ⭐ 僅看自選
+          </button>
+          <input
+            className="input text-xs w-36"
+            placeholder="搜尋代號 / 名稱…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
         </div>
       </div>
 
       {rows.length === 0 ? (
-        <div className="text-sm text-muted">目前無符合條件標的。</div>
+        <div className="text-sm text-muted">
+          {baseRows.length === 0
+            ? "目前無符合條件標的（請確認 GitHub Actions「Chips Streak Evening Scan」是否已完成最新同步）。"
+            : "無符合篩選條件的標的。"}
+        </div>
       ) : (
         <div className="overflow-x-auto -mx-5">
           <table className="w-full text-sm">

@@ -1113,3 +1113,112 @@ def test_dual_track_vcp_selection_includes_small_caps_and_excludes_etf():
     assert "5230" in selected
     assert "9999" not in selected
 
+
+def test_fetch_json_cf_proxy_fallback(monkeypatch):
+    from stock_strategies import exchange_data
+
+    monkeypatch.setenv("CF_WORKER_URL", "https://example.workers.dev")
+    monkeypatch.setenv("CI_INGEST_SECRET", "top-secret")
+
+    calls = []
+
+    class Resp:
+        def __init__(self, ok, status_code, payload):
+            self.ok = ok
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    def fake_get(url, **kwargs):
+        calls.append((url, kwargs))
+        if url.startswith("https://www.tpex.org.tw/"):
+            return Resp(False, 403, {})
+        assert url == "https://example.workers.dev/api/ingest/proxy"
+        assert kwargs["params"] == {"url": "https://www.tpex.org.tw/openapi/v1/test"}
+        assert kwargs["headers"]["Authorization"] == "Bearer top-secret"
+        return Resp(True, 200, [{"ok": 1}])
+
+    monkeypatch.setattr("requests.get", fake_get)
+    data = exchange_data._fetch_json("https://www.tpex.org.tw/openapi/v1/test", retries=0)
+    assert data == [{"ok": 1}]
+    assert len(calls) == 2
+
+
+def test_scan_market_chips_streak_finmind_fallback(monkeypatch):
+    from stock_strategies import chips_scanner
+
+    monkeypatch.setattr(
+        "stock_strategies.chips_scanner.get_market_streak_candidates",
+        lambda min_streak, trading_days_count: {"trading_days": [], "candidates": []},
+    )
+    inst_df = pd.DataFrame([
+        {"date": "2026-12-14", "foreign_net": 5000, "trust_net": 0, "dealer_net": 0, "total_net": 5000},
+        {"date": "2026-12-15", "foreign_net": 6000, "trust_net": 0, "dealer_net": 0, "total_net": 6000},
+        {"date": "2026-12-16", "foreign_net": 7000, "trust_net": 0, "dealer_net": 0, "total_net": 7000},
+    ])
+    monkeypatch.setattr(
+        "stock_strategies.chips_scanner.get_institutional",
+        lambda sid, start: inst_df,
+    )
+    monkeypatch.setattr(
+        "stock_strategies.chips_scanner.get_market_margin_map",
+        lambda: {"stocks": {}, "market_total_margin_diff_lots": 0},
+    )
+    monkeypatch.setattr(
+        "stock_strategies.chips_scanner.get_market_recent_prices_map",
+        lambda days: {},
+    )
+    monkeypatch.setattr(
+        "stock_strategies.chips_scanner.get_market_daily_price_map",
+        lambda: {},
+    )
+    monkeypatch.setattr(
+        "stock_strategies.chips_scanner.get_index_history",
+        lambda *a, **k: pd.DataFrame(),
+    )
+    monkeypatch.setattr(
+        "stock_strategies.chips_scanner.enrich_candidate_price",
+        lambda c, **kwargs: {**c, "today_close": 100.0, "today_pct": 1.0, "streak_pct": 3.0},
+    )
+
+    res = chips_scanner.scan_market_chips_streak(
+        watchlist=[{"stock_id": "2330", "name": "台積電"}],
+        min_streak=3,
+        delay_sec=0.0,
+    )
+    assert res["data_source"] == "finmind_watchlist"
+    assert res["trading_days"] == ["2026-12-14", "2026-12-15", "2026-12-16"]
+    assert len(res["buy_records"]) == 1
+    assert res["buy_records"][0]["stock_id"] == "2330"
+
+
+def test_chips_streak_aborts_when_data_unavailable(monkeypatch):
+    import chips_streak
+
+    for k in chips_streak.REQUIRED_ENV:
+        monkeypatch.setenv(k, "dummy")
+    monkeypatch.setattr(chips_streak, "read_watchlist", lambda: [])
+    monkeypatch.setattr(
+        chips_streak,
+        "scan_market_chips_streak",
+        lambda **kwargs: {
+            "trading_days": [],
+            "data_source": "unavailable",
+            "buy_records": [],
+            "sell_records": [],
+        },
+    )
+
+    called = {"sheet": False, "cf": False, "tg": False}
+    monkeypatch.setattr(chips_streak, "write_chips_streak", lambda *a, **k: called.__setitem__("sheet", True))
+    monkeypatch.setattr(chips_streak, "write_chips_sell_streak", lambda *a, **k: called.__setitem__("sheet", True))
+    monkeypatch.setattr(chips_streak, "send_telegram", lambda *a, **k: called.__setitem__("tg", True))
+    monkeypatch.setattr(chips_streak, "publish_snapshot_to_cloudflare", lambda *a, **k: called.__setitem__("cf", True))
+
+    with pytest.raises(SystemExit) as exc:
+        chips_streak.main()
+    assert exc.value.code == 1
+    assert called == {"sheet": False, "cf": False, "tg": False}
+

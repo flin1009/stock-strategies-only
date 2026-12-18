@@ -14,6 +14,7 @@ import {
   handleGetWatchlist,
   handleIngestAutoStrategies,
   handleIngestGetStrategy,
+  handleIngestProxy,
   handleIngestRun,
   handleIngestSnapshot,
   handleTriggerRun,
@@ -118,6 +119,9 @@ export default {
       }
       if (pathname === "/api/ingest/auto-strategies" && method === "GET") {
         return await handleIngestAutoStrategies(request, env);
+      }
+      if (pathname === "/api/ingest/proxy" && method === "GET") {
+        return await handleIngestProxy(request, env);
       }
       if (pathname.startsWith("/api/ingest/strategy/") && method === "GET") {
         const sid = decodeURIComponent(pathname.slice("/api/ingest/strategy/".length));

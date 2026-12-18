@@ -78,6 +78,8 @@ export type SnapshotsData = {
   chips_streak: {
     buy_records?: any[];
     sell_records?: any[];
+    trading_days?: string[];
+    data_source?: string;
     counts?: { wl_buy: number; mkt_buy: number; wl_sell: number; mkt_sell: number };
     updated_at?: string;
   } | null;

@@ -22,6 +22,75 @@ EXCHANGE_CACHE_DIR = Path(
 )
 
 
+_BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+}
+
+
+def _build_headers(url: str) -> dict[str, str]:
+    headers = dict(_BROWSER_HEADERS)
+    if "tpex.org.tw" in url:
+        headers["Referer"] = "https://www.tpex.org.tw/"
+    elif "twse.com.tw" in url:
+        headers["Referer"] = "https://www.twse.com.tw/"
+    return headers
+
+
+def _fetch_json(
+    url: str,
+    *,
+    timeout: int = 15,
+    retries: int = 2,
+    source: str = "EXCHANGE",
+    label: str = "",
+):
+    """抓取官方 JSON API，含瀏覽器標頭、暫態重試與 Cloudflare Worker Proxy 備援。"""
+    headers = _build_headers(url)
+    last_err = ""
+    for attempt in range(retries + 1):
+        try:
+            r = requests.get(url, headers=headers, timeout=timeout)
+            if r.ok:
+                try:
+                    return r.json()
+                except ValueError as e:
+                    last_err = f"non-JSON (status={getattr(r, 'status_code', '?')}): {e}"
+            else:
+                code = getattr(r, "status_code", "?")
+                last_err = f"HTTP {code}"
+                if code not in (429, 500, 502, 503, 504):
+                    break
+        except Exception as e:
+            last_err = str(e)
+        if attempt < retries:
+            time.sleep(0.8 * (attempt + 1))
+
+    cf_url = os.environ.get("CF_WORKER_URL", "").strip().rstrip("/")
+    cf_secret = os.environ.get("CI_INGEST_SECRET", "").strip()
+    if cf_url and cf_secret:
+        try:
+            pr = requests.get(
+                f"{cf_url}/api/ingest/proxy",
+                params={"url": url},
+                headers={"Authorization": f"Bearer {cf_secret}"},
+                timeout=timeout + 5,
+            )
+            if pr.ok:
+                return pr.json()
+            last_err = f"{last_err}; cf-proxy HTTP {getattr(pr, 'status_code', '?')}"
+        except Exception as pe:
+            last_err = f"{last_err}; cf-proxy {pe}"
+
+    tag = f" {label}" if label else ""
+    print(f"[{source}] 抓取{tag}失敗: {last_err}")
+    return None
+
+
 def _ensure_cache_dir() -> Path:
     EXCHANGE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     return EXCHANGE_CACHE_DIR
@@ -86,39 +155,42 @@ def get_market_capital_map(force_refresh: bool = False, timeout: int = 15) -> di
             pass
 
     cap_map: dict[str, int] = {}
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
     # 1. TWSE 上市 (t187ap03_L)
-    try:
-        r = requests.get("https://openapi.twse.com.tw/v1/opendata/t187ap03_L", headers=headers, timeout=timeout)
-        if r.ok:
-            for item in r.json():
-                sid = str(item.get("公司代號", "")).strip()
-                if not sid:
-                    continue
-                shares = _parse_int(item.get("已發行普通股數或TDR原股發行股數"))
-                if shares <= 0:
-                    shares = _parse_int(item.get("實收資本額")) // 10
-                if shares > 0:
-                    cap_map[sid] = shares
-    except Exception as e:
-        print(f"[TWSE] 抓取股本資料失敗: {e}")
+    data = _fetch_json(
+        "https://openapi.twse.com.tw/v1/opendata/t187ap03_L",
+        timeout=timeout,
+        source="TWSE",
+        label="股本資料",
+    )
+    if isinstance(data, list):
+        for item in data:
+            sid = str(item.get("公司代號", "")).strip()
+            if not sid:
+                continue
+            shares = _parse_int(item.get("已發行普通股數或TDR原股發行股數"))
+            if shares <= 0:
+                shares = _parse_int(item.get("實收資本額")) // 10
+            if shares > 0:
+                cap_map[sid] = shares
 
     # 2. TPEx 上櫃 (mopsfin_t187ap03_O)
-    try:
-        r = requests.get("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", headers=headers, timeout=timeout)
-        if r.ok:
-            for item in r.json():
-                sid = str(item.get("SecuritiesCompanyCode", "")).strip()
-                if not sid:
-                    continue
-                shares = _parse_int(item.get("IssueShares"))
-                if shares <= 0:
-                    shares = _parse_int(item.get("Paidin.Capital.NTDollars")) // 10
-                if shares > 0:
-                    cap_map[sid] = shares
-    except Exception as e:
-        print(f"[TPEx] 抓取股本資料失敗: {e}")
+    data = _fetch_json(
+        "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O",
+        timeout=timeout,
+        source="TPEx",
+        label="股本資料",
+    )
+    if isinstance(data, list):
+        for item in data:
+            sid = str(item.get("SecuritiesCompanyCode", "")).strip()
+            if not sid:
+                continue
+            shares = _parse_int(item.get("IssueShares"))
+            if shares <= 0:
+                shares = _parse_int(item.get("Paidin.Capital.NTDollars")) // 10
+            if shares > 0:
+                cap_map[sid] = shares
 
     if cap_map:
         try:
@@ -152,37 +224,40 @@ def get_market_valuation_map(force_refresh: bool = False, timeout: int = 15) -> 
             pass
 
     val_map: dict[str, dict] = {}
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
     # 1. TWSE 上市本益比、殖利率 (BWIBBU_ALL)
-    try:
-        r = requests.get("https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL", headers=headers, timeout=timeout)
-        if r.ok:
-            for item in r.json():
-                sid = str(item.get("Code", "")).strip()
-                if sid:
-                    val_map[sid] = {
-                        "pe": _parse_float(item.get("PEratio")),
-                        "yield": _parse_float(item.get("DividendYield")) or 0.0,
-                        "pb": _parse_float(item.get("PBratio")) or 0.0,
-                    }
-    except Exception as e:
-        print(f"[TWSE] 抓取本益比/殖利率資料失敗: {e}")
+    data = _fetch_json(
+        "https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL",
+        timeout=timeout,
+        source="TWSE",
+        label="本益比/殖利率資料",
+    )
+    if isinstance(data, list):
+        for item in data:
+            sid = str(item.get("Code", "")).strip()
+            if sid:
+                val_map[sid] = {
+                    "pe": _parse_float(item.get("PEratio")),
+                    "yield": _parse_float(item.get("DividendYield")) or 0.0,
+                    "pb": _parse_float(item.get("PBratio")) or 0.0,
+                }
 
     # 2. TPEx 上櫃本益比、殖利率 (tpex_mainboard_peratio_analysis)
-    try:
-        r = requests.get("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis", headers=headers, timeout=timeout)
-        if r.ok:
-            for item in r.json():
-                sid = str(item.get("SecuritiesCompanyCode", "")).strip()
-                if sid:
-                    val_map[sid] = {
-                        "pe": _parse_float(item.get("PriceEarningRatio")),
-                        "yield": _parse_float(item.get("YieldRatio")) or 0.0,
-                        "pb": _parse_float(item.get("PriceBookRatio")) or 0.0,
-                    }
-    except Exception as e:
-        print(f"[TPEx] 抓取本益比/殖利率資料失敗: {e}")
+    data = _fetch_json(
+        "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis",
+        timeout=timeout,
+        source="TPEx",
+        label="本益比/殖利率資料",
+    )
+    if isinstance(data, list):
+        for item in data:
+            sid = str(item.get("SecuritiesCompanyCode", "")).strip()
+            if sid:
+                val_map[sid] = {
+                    "pe": _parse_float(item.get("PriceEarningRatio")),
+                    "yield": _parse_float(item.get("YieldRatio")) or 0.0,
+                    "pb": _parse_float(item.get("PriceBookRatio")) or 0.0,
+                }
 
     if val_map:
         try:
@@ -217,51 +292,54 @@ def get_market_margin_map(force_refresh: bool = False, timeout: int = 15) -> dic
             pass
 
     margin_stocks: dict[str, dict] = {}
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
     # 1. TWSE 上市融資融券 (MI_MARGN)
-    try:
-        r = requests.get("https://openapi.twse.com.tw/v1/exchangeReport/MI_MARGN", headers=headers, timeout=timeout)
-        if r.ok:
-            for item in r.json():
-                sid = str(item.get("股票代號", "")).strip()
-                if sid:
-                    today = _parse_int(item.get("融資今日餘額"))
-                    prev = _parse_int(item.get("融資前日餘額"))
-                    s_today = _parse_int(item.get("融券今日餘額"))
-                    s_prev = _parse_int(item.get("融券前日餘額"))
-                    margin_stocks[sid] = {
-                        "margin_today": today,
-                        "margin_prev": prev,
-                        "margin_diff": today - prev,
-                        "short_today": s_today,
-                        "short_prev": s_prev,
-                        "short_diff": s_today - s_prev,
-                    }
-    except Exception as e:
-        print(f"[TWSE] 抓取融資融券資料失敗: {e}")
+    data = _fetch_json(
+        "https://openapi.twse.com.tw/v1/exchangeReport/MI_MARGN",
+        timeout=timeout,
+        source="TWSE",
+        label="融資融券資料",
+    )
+    if isinstance(data, list):
+        for item in data:
+            sid = str(item.get("股票代號", "")).strip()
+            if sid:
+                today = _parse_int(item.get("融資今日餘額"))
+                prev = _parse_int(item.get("融資前日餘額"))
+                s_today = _parse_int(item.get("融券今日餘額"))
+                s_prev = _parse_int(item.get("融券前日餘額"))
+                margin_stocks[sid] = {
+                    "margin_today": today,
+                    "margin_prev": prev,
+                    "margin_diff": today - prev,
+                    "short_today": s_today,
+                    "short_prev": s_prev,
+                    "short_diff": s_today - s_prev,
+                }
 
     # 2. TPEx 上櫃融資融券 (tpex_mainboard_margin_balance)
-    try:
-        r = requests.get("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance", headers=headers, timeout=timeout)
-        if r.ok:
-            for item in r.json():
-                sid = str(item.get("SecuritiesCompanyCode", "")).strip()
-                if sid:
-                    today = _parse_int(item.get("MarginPurchaseBalance"))
-                    prev = _parse_int(item.get("MarginPurchaseBalancePreviousDay"))
-                    s_today = _parse_int(item.get("ShortSaleBalance"))
-                    s_prev = _parse_int(item.get("ShortSaleBalancePreviousDay"))
-                    margin_stocks[sid] = {
-                        "margin_today": today,
-                        "margin_prev": prev,
-                        "margin_diff": today - prev,
-                        "short_today": s_today,
-                        "short_prev": s_prev,
-                        "short_diff": s_today - s_prev,
-                    }
-    except Exception as e:
-        print(f"[TPEx] 抓取融資融券資料失敗: {e}")
+    data = _fetch_json(
+        "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance",
+        timeout=timeout,
+        source="TPEx",
+        label="融資融券資料",
+    )
+    if isinstance(data, list):
+        for item in data:
+            sid = str(item.get("SecuritiesCompanyCode", "")).strip()
+            if sid:
+                today = _parse_int(item.get("MarginPurchaseBalance"))
+                prev = _parse_int(item.get("MarginPurchaseBalancePreviousDay"))
+                s_today = _parse_int(item.get("ShortSaleBalance"))
+                s_prev = _parse_int(item.get("ShortSaleBalancePreviousDay"))
+                margin_stocks[sid] = {
+                    "margin_today": today,
+                    "margin_prev": prev,
+                    "margin_diff": today - prev,
+                    "short_today": s_today,
+                    "short_prev": s_prev,
+                    "short_diff": s_today - s_prev,
+                }
 
     tot_diff = sum(s["margin_diff"] for s in margin_stocks.values())
     result = {
@@ -302,37 +380,40 @@ def get_market_daily_price_map(force_refresh: bool = False, timeout: int = 15) -
             pass
 
     price_map: dict[str, dict] = {}
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
     # 1. TWSE 上市每日收盤 (STOCK_DAY_ALL)
-    try:
-        r = requests.get("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", headers=headers, timeout=timeout)
-        if r.ok:
-            for item in r.json():
-                sid = str(item.get("Code", "")).strip()
-                c = _parse_float(item.get("ClosingPrice"))
-                if sid and c is not None and c > 0:
-                    chg = _parse_float(item.get("Change")) or 0.0
-                    prev = c - chg
-                    pct = round((chg / prev) * 100, 2) if prev > 0 else 0.0
-                    price_map[sid] = {"close": c, "pct": pct}
-    except Exception as e:
-        print(f"[TWSE] 抓取當日行情快照失敗: {e}")
+    data = _fetch_json(
+        "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL",
+        timeout=timeout,
+        source="TWSE",
+        label="當日行情快照",
+    )
+    if isinstance(data, list):
+        for item in data:
+            sid = str(item.get("Code", "")).strip()
+            c = _parse_float(item.get("ClosingPrice"))
+            if sid and c is not None and c > 0:
+                chg = _parse_float(item.get("Change")) or 0.0
+                prev = c - chg
+                pct = round((chg / prev) * 100, 2) if prev > 0 else 0.0
+                price_map[sid] = {"close": c, "pct": pct}
 
     # 2. TPEx 上櫃每日收盤 (tpex_mainboard_quotes)
-    try:
-        r = requests.get("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes", headers=headers, timeout=timeout)
-        if r.ok:
-            for item in r.json():
-                sid = str(item.get("SecuritiesCompanyCode", "")).strip()
-                c = _parse_float(item.get("Close"))
-                if sid and c is not None and c > 0:
-                    chg = _parse_float(item.get("Change")) or 0.0
-                    prev = c - chg
-                    pct = round((chg / prev) * 100, 2) if prev > 0 else 0.0
-                    price_map[sid] = {"close": c, "pct": pct}
-    except Exception as e:
-        print(f"[TPEx] 抓取當日行情快照失敗: {e}")
+    data = _fetch_json(
+        "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes",
+        timeout=timeout,
+        source="TPEx",
+        label="當日行情快照",
+    )
+    if isinstance(data, list):
+        for item in data:
+            sid = str(item.get("SecuritiesCompanyCode", "")).strip()
+            c = _parse_float(item.get("Close"))
+            if sid and c is not None and c > 0:
+                chg = _parse_float(item.get("Change")) or 0.0
+                prev = c - chg
+                pct = round((chg / prev) * 100, 2) if prev > 0 else 0.0
+                price_map[sid] = {"close": c, "pct": pct}
 
     if price_map:
         try:
@@ -354,56 +435,48 @@ def fetch_twse_prices(date_str: str, timeout: int = 15) -> pd.DataFrame:
     """抓取指定日期 (YYYYMMDD) 證交所上市個股每日收盤價與漲跌幅（0 FinMind 額度）。"""
     d_compact = date_str.replace("-", "")
     url = f"https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date={d_compact}&type=ALLBUT0999&response=json"
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-    try:
-        r = requests.get(url, headers=headers, timeout=timeout)
-        if not r.ok:
-            return pd.DataFrame()
-        d = r.json()
-        if d.get("stat") != "OK":
-            return pd.DataFrame()
-
-        target_table = None
-        for t in d.get("tables", []):
-            if "每日收盤行情" in t.get("title", "") and t.get("data"):
-                target_table = t
-                break
-        if not target_table:
-            return pd.DataFrame()
-
-        formatted_date = f"{d_compact[:4]}-{d_compact[4:6]}-{d_compact[6:]}"
-        rows = []
-        for item in target_table["data"]:
-            if len(item) < 11:
-                continue
-            sid = str(item[0]).strip()
-            if len(sid) > 5 and not sid.startswith("00"):
-                continue
-            close = _parse_float(item[8])
-            if close is None or close <= 0:
-                continue
-            sign_html = str(item[9])
-            diff_val = _parse_float(item[10]) or 0.0
-            if "-" in sign_html:
-                chg = -abs(diff_val)
-            elif "+" in sign_html:
-                chg = abs(diff_val)
-            else:
-                chg = 0.0
-            prev_close = close - chg
-            pct = round((chg / prev_close) * 100, 2) if prev_close > 0 else 0.0
-            rows.append({
-                "date": formatted_date,
-                "stock_id": sid,
-                "close": close,
-                "change": chg,
-                "prev_close": prev_close,
-                "pct": pct,
-            })
-        return pd.DataFrame(rows)
-    except Exception as e:
-        print(f"[TWSE] 抓取 {d_compact} 行情失敗: {e}")
+    d = _fetch_json(url, timeout=timeout, source="TWSE", label=f"{d_compact} 行情")
+    if not isinstance(d, dict) or d.get("stat") != "OK":
         return pd.DataFrame()
+
+    target_table = None
+    for t in d.get("tables", []):
+        if "每日收盤行情" in t.get("title", "") and t.get("data"):
+            target_table = t
+            break
+    if not target_table:
+        return pd.DataFrame()
+
+    formatted_date = f"{d_compact[:4]}-{d_compact[4:6]}-{d_compact[6:]}"
+    rows = []
+    for item in target_table["data"]:
+        if len(item) < 11:
+            continue
+        sid = str(item[0]).strip()
+        if len(sid) > 5 and not sid.startswith("00"):
+            continue
+        close = _parse_float(item[8])
+        if close is None or close <= 0:
+            continue
+        sign_html = str(item[9])
+        diff_val = _parse_float(item[10]) or 0.0
+        if "-" in sign_html:
+            chg = -abs(diff_val)
+        elif "+" in sign_html:
+            chg = abs(diff_val)
+        else:
+            chg = 0.0
+        prev_close = close - chg
+        pct = round((chg / prev_close) * 100, 2) if prev_close > 0 else 0.0
+        rows.append({
+            "date": formatted_date,
+            "stock_id": sid,
+            "close": close,
+            "change": chg,
+            "prev_close": prev_close,
+            "pct": pct,
+        })
+    return pd.DataFrame(rows)
 
 
 def fetch_tpex_prices(date_str: str, timeout: int = 15) -> pd.DataFrame:
@@ -412,41 +485,35 @@ def fetch_tpex_prices(date_str: str, timeout: int = 15) -> pd.DataFrame:
     formatted_slash = f"{d_compact[:4]}/{d_compact[4:6]}/{d_compact[6:]}"
     formatted_date = f"{d_compact[:4]}-{d_compact[4:6]}-{d_compact[6:]}"
     url = f"https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes?date={formatted_slash}&response=json"
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-    try:
-        r = requests.get(url, headers=headers, timeout=timeout)
-        if not r.ok:
-            return pd.DataFrame()
-        d = r.json()
-        tables = d.get("tables", [])
-        if not tables or "data" not in tables[0]:
-            return pd.DataFrame()
-
-        rows = []
-        for item in tables[0]["data"]:
-            if len(item) < 4:
-                continue
-            sid = str(item[0]).strip()
-            if len(sid) > 5 and not sid.startswith("00"):
-                continue
-            close = _parse_float(item[2])
-            if close is None or close <= 0:
-                continue
-            chg = _parse_float(item[3]) or 0.0
-            prev_close = close - chg
-            pct = round((chg / prev_close) * 100, 2) if prev_close > 0 else 0.0
-            rows.append({
-                "date": formatted_date,
-                "stock_id": sid,
-                "close": close,
-                "change": chg,
-                "prev_close": prev_close,
-                "pct": pct,
-            })
-        return pd.DataFrame(rows)
-    except Exception as e:
-        print(f"[TPEx] 抓取 {d_compact} 行情失敗: {e}")
+    d = _fetch_json(url, timeout=timeout, source="TPEx", label=f"{d_compact} 行情")
+    if not isinstance(d, dict):
         return pd.DataFrame()
+    tables = d.get("tables", [])
+    if not tables or "data" not in tables[0]:
+        return pd.DataFrame()
+
+    rows = []
+    for item in tables[0]["data"]:
+        if len(item) < 4:
+            continue
+        sid = str(item[0]).strip()
+        if len(sid) > 5 and not sid.startswith("00"):
+            continue
+        close = _parse_float(item[2])
+        if close is None or close <= 0:
+            continue
+        chg = _parse_float(item[3]) or 0.0
+        prev_close = close - chg
+        pct = round((chg / prev_close) * 100, 2) if prev_close > 0 else 0.0
+        rows.append({
+            "date": formatted_date,
+            "stock_id": sid,
+            "close": close,
+            "change": chg,
+            "prev_close": prev_close,
+            "pct": pct,
+        })
+    return pd.DataFrame(rows)
 
 
 def get_market_prices_day(date_str: str) -> pd.DataFrame:
@@ -501,40 +568,31 @@ def fetch_twse_t86(date_str: str, timeout: int = 15) -> pd.DataFrame:
     回傳 DataFrame 欄位: stock_id, name, foreign_net, trust_net, dealer_net, total_net (單位: 股)
     """
     url = f"https://www.twse.com.tw/rwd/zh/fund/T86?date={date_str}&selectType=ALLBUT0999&response=json"
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-    try:
-        r = requests.get(url, headers=headers, timeout=timeout)
-        if not r.ok:
-            return pd.DataFrame()
-        d = r.json()
-        if d.get("stat") != "OK" or "data" not in d:
-            return pd.DataFrame()
-
-        rows = []
-        for item in d["data"]:
-            if len(item) < 19:
-                continue
-            sid = str(item[0]).strip()
-            # 排除非個股或特殊權證代號（保留普通股、ETF 與主要標的）
-            name = str(item[1]).strip()
-            f_net = _parse_int(item[4])
-            t_net = _parse_int(item[10])
-            d_net = _parse_int(item[11])
-            tot_net = _parse_int(item[18])
-            rows.append({
-                "date": f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:]}",
-                "stock_id": sid,
-                "name": name,
-                "market": "twse",
-                "foreign_net": f_net,
-                "trust_net": t_net,
-                "dealer_net": d_net,
-                "total_net": tot_net,
-            })
-        return pd.DataFrame(rows)
-    except Exception as e:
-        print(f"[TWSE] 抓取 {date_str} 失敗: {e}")
+    d = _fetch_json(url, timeout=timeout, source="TWSE", label=f"T86 {date_str}")
+    if not isinstance(d, dict) or d.get("stat") != "OK" or "data" not in d:
         return pd.DataFrame()
+
+    rows = []
+    for item in d["data"]:
+        if len(item) < 19:
+            continue
+        sid = str(item[0]).strip()
+        name = str(item[1]).strip()
+        f_net = _parse_int(item[4])
+        t_net = _parse_int(item[10])
+        d_net = _parse_int(item[11])
+        tot_net = _parse_int(item[18])
+        rows.append({
+            "date": f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:]}",
+            "stock_id": sid,
+            "name": name,
+            "market": "twse",
+            "foreign_net": f_net,
+            "trust_net": t_net,
+            "dealer_net": d_net,
+            "total_net": tot_net,
+        })
+    return pd.DataFrame(rows)
 
 
 def fetch_tpex_t86(date_str: str, timeout: int = 15) -> pd.DataFrame:
@@ -545,41 +603,35 @@ def fetch_tpex_t86(date_str: str, timeout: int = 15) -> pd.DataFrame:
     # 格式轉為 YYYY/MM/DD
     formatted_date = f"{date_str[:4]}/{date_str[4:6]}/{date_str[6:]}"
     url = f"https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?response=json&date={formatted_date}&type=Daily"
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-    try:
-        r = requests.get(url, headers=headers, timeout=timeout)
-        if not r.ok:
-            return pd.DataFrame()
-        d = r.json()
-        tables = d.get("tables", [])
-        if not tables or "data" not in tables[0]:
-            return pd.DataFrame()
-
-        data_rows = tables[0]["data"]
-        rows = []
-        for item in data_rows:
-            if len(item) < 24:
-                continue
-            sid = str(item[0]).strip()
-            name = str(item[1]).strip()
-            f_net = _parse_int(item[10])   # 外資及陸資合計買賣超
-            t_net = _parse_int(item[13])   # 投信買賣超
-            d_net = _parse_int(item[22])   # 自營商合計買賣超
-            tot_net = _parse_int(item[23]) # 三大法人合計買賣超
-            rows.append({
-                "date": f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:]}",
-                "stock_id": sid,
-                "name": name,
-                "market": "tpex",
-                "foreign_net": f_net,
-                "trust_net": t_net,
-                "dealer_net": d_net,
-                "total_net": tot_net,
-            })
-        return pd.DataFrame(rows)
-    except Exception as e:
-        print(f"[TPEx] 抓取 {date_str} 失敗: {e}")
+    d = _fetch_json(url, timeout=timeout, source="TPEx", label=f"三大法人 {date_str}")
+    if not isinstance(d, dict):
         return pd.DataFrame()
+    tables = d.get("tables", [])
+    if not tables or "data" not in tables[0]:
+        return pd.DataFrame()
+
+    data_rows = tables[0]["data"]
+    rows = []
+    for item in data_rows:
+        if len(item) < 24:
+            continue
+        sid = str(item[0]).strip()
+        name = str(item[1]).strip()
+        f_net = _parse_int(item[10])   # 外資及陸資合計買賣超
+        t_net = _parse_int(item[13])   # 投信買賣超
+        d_net = _parse_int(item[22])   # 自營商合計買賣超
+        tot_net = _parse_int(item[23]) # 三大法人合計買賣超
+        rows.append({
+            "date": f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:]}",
+            "stock_id": sid,
+            "name": name,
+            "market": "tpex",
+            "foreign_net": f_net,
+            "trust_net": t_net,
+            "dealer_net": d_net,
+            "total_net": tot_net,
+        })
+    return pd.DataFrame(rows)
 
 
 def get_market_day(date_str: str) -> pd.DataFrame:
@@ -626,7 +678,7 @@ def get_recent_trading_days(count: int = 3, max_lookback: int = 12) -> list[str]
                 df = get_market_day(d_str)
                 if not df.empty:
                     trading_days.append(d_str)
-                time.sleep(0.2)
+                time.sleep(0.8)
         cur -= timedelta(days=1)
         tested += 1
 
@@ -857,7 +909,6 @@ def get_twse_taiex_history(months: int = 2, timeout: int = 15) -> pd.DataFrame:
             pass
 
     now = datetime.now()
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     rows: list[dict] = []
 
     for m in range(months):
@@ -867,36 +918,30 @@ def get_twse_taiex_history(months: int = 2, timeout: int = 15) -> pd.DataFrame:
             y -= 1
         d_param = f"{y}{mo:02d}01"
         url = f"https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK?date={d_param}&response=json"
-        try:
-            r = requests.get(url, headers=headers, timeout=timeout)
-            if not r.ok:
+        d = _fetch_json(url, timeout=timeout, source="TWSE", label=f"大盤 FMTQIK ({d_param})")
+        if not isinstance(d, dict) or d.get("stat") != "OK":
+            continue
+        for item in d.get("data", []):
+            if len(item) < 5:
                 continue
-            d = r.json()
-            if d.get("stat") != "OK":
+            parts = str(item[0]).strip().split("/")
+            if len(parts) != 3:
                 continue
-            for item in d.get("data", []):
-                if len(item) < 5:
-                    continue
-                parts = str(item[0]).strip().split("/")
-                if len(parts) != 3:
-                    continue
-                try:
-                    gy = int(parts[0]) + 1911
-                    dt_str = f"{gy:04d}-{int(parts[1]):02d}-{int(parts[2]):02d}"
-                except ValueError:
-                    continue
-                close = _parse_float(item[4])
-                if close is None or close <= 0:
-                    continue
-                rows.append({
-                    "date": dt_str,
-                    "open": close,
-                    "high": close,
-                    "low": close,
-                    "close": close,
-                })
-        except Exception as e:
-            print(f"[TWSE] 抓取大盤 FMTQIK ({d_param}) 失敗: {e}")
+            try:
+                gy = int(parts[0]) + 1911
+                dt_str = f"{gy:04d}-{int(parts[1]):02d}-{int(parts[2]):02d}"
+            except ValueError:
+                continue
+            close = _parse_float(item[4])
+            if close is None or close <= 0:
+                continue
+            rows.append({
+                "date": dt_str,
+                "open": close,
+                "high": close,
+                "low": close,
+                "close": close,
+            })
 
     if not rows:
         if cache_file.exists():

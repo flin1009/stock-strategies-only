@@ -5,12 +5,14 @@
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 import time
 from typing import Optional
 
 import pandas as pd
 
 from .cache import FinMindRateLimitError
+from .datasources import get_index_history, get_institutional
 from .exchange_data import (
     get_market_streak_candidates,
     get_market_margin_map,
@@ -18,7 +20,6 @@ from .exchange_data import (
     get_market_recent_prices_map,
 )
 from .data import get_price_history
-from .datasources import get_index_history
 from .vcp import detect_vcp
 from .bb_trend import detect_bb_trend
 
@@ -396,6 +397,101 @@ def _process_pool(
     return enriched
 
 
+def _fallback_watchlist_streak_from_finmind(
+    watchlist: list[dict],
+    min_streak: int = 3,
+) -> dict:
+    """當 TWSE/TPEx 全市場無法連線時，退回以 FinMind 掃描自選股連買/連賣，避免整個晚報完全空白。"""
+    if not watchlist:
+        return {"trading_days": [], "buy_candidates": [], "sell_candidates": []}
+
+    start_str = (datetime.now() - timedelta(days=25)).strftime("%Y-%m-%d")
+    buy_candidates: list[dict] = []
+    sell_candidates: list[dict] = []
+    latest_dates: set[str] = set()
+
+    def _streak(vals: list[float], positive: bool) -> int:
+        k = 0
+        for v in reversed(vals):
+            if pd.isna(v):
+                break
+            if (v > 0) if positive else (v < 0):
+                k += 1
+            else:
+                break
+        return k
+
+    for w in watchlist:
+        sid = str(w.get("stock_id", "")).strip()
+        if not sid:
+            continue
+        name = str(w.get("name", "")).strip()
+        df = get_institutional(sid, start=start_str)
+        if df.empty or len(df) < min_streak:
+            continue
+        tail = df.tail(5).reset_index(drop=True)
+        dates = [str(d)[:10] for d in tail["date"].tolist()]
+        latest_dates.update(dates)
+        latest_day = dates[-1]
+        history = [
+            {
+                "date": str(row["date"])[:10],
+                "total_net": int(row["total_net"]),
+                "foreign_net": int(row["foreign_net"]),
+                "trust_net": int(row["trust_net"]),
+                "dealer_net": int(row["dealer_net"]),
+            }
+            for _, row in tail.iterrows()
+        ]
+
+        direction_specs = (
+            ("buy", True, ("土洋同買", "投信認養", "外資買進", "法人合買"), buy_candidates),
+            ("sell", False, ("土洋同賣", "投信結帳", "外資提款", "法人合賣"), sell_candidates),
+        )
+        for direction, positive, (tag_both, tag_trust, tag_foreign, tag_total), target_list in direction_specs:
+            tot_s = _streak(tail["total_net"].tolist(), positive)
+            f_s = _streak(tail["foreign_net"].tolist(), positive)
+            t_s = _streak(tail["trust_net"].tolist(), positive)
+            main_s = max(tot_s, f_s, t_s)
+            if main_s < min_streak:
+                continue
+            sl = history[-main_s:]
+            tags = []
+            if f_s >= min_streak and t_s >= min_streak:
+                tags.append(tag_both)
+            elif t_s >= min_streak:
+                tags.append(tag_trust)
+            elif f_s >= min_streak:
+                tags.append(tag_foreign)
+            elif tot_s >= min_streak:
+                tags.append(tag_total)
+            target_list.append({
+                "stock_id": sid,
+                "name": name,
+                "market": "",
+                "direction": direction,
+                "is_watchlist": True,
+                "date": latest_day,
+                "total_streak": tot_s,
+                "foreign_streak": f_s,
+                "trust_streak": t_s,
+                "main_streak": main_s,
+                "today_total_net_lots": int(history[-1]["total_net"] // 1000),
+                "streak_total_net_lots": int(sum(h["total_net"] for h in sl) // 1000),
+                "streak_foreign_net_lots": int(sum(h["foreign_net"] for h in sl) // 1000),
+                "streak_trust_net_lots": int(sum(h["trust_net"] for h in sl) // 1000),
+                "tags": tags,
+                "history": history,
+            })
+
+    sorted_days = sorted(latest_dates)[-5:]
+    return {
+        "trading_days": sorted_days,
+        "buy_candidates": buy_candidates,
+        "sell_candidates": sell_candidates,
+    }
+
+
 def scan_market_chips_streak(
     watchlist: list[dict] = None,
     min_streak: int = 3,
@@ -408,6 +504,28 @@ def scan_market_chips_streak(
     """
     res = get_market_streak_candidates(min_streak=min_streak, trading_days_count=5)
     trading_days = res.get("trading_days", [])
+    data_source = "exchange"
+
+    if len(trading_days) < min_streak:
+        print(
+            f"⚠️ 官方三大法人資料不足 (trading_days={len(trading_days)})，"
+            "嘗試切換 FinMind 自選股備援掃描..."
+        )
+        fb = _fallback_watchlist_streak_from_finmind(watchlist or [], min_streak=min_streak)
+        if len(fb.get("trading_days", [])) >= min_streak:
+            res = fb
+            trading_days = fb["trading_days"]
+            data_source = "finmind_watchlist"
+        else:
+            data_source = "unavailable"
+            return ChipsScanResult({
+                "trading_days": [],
+                "data_source": data_source,
+                "buy_records": [],
+                "sell_records": [],
+                "market_total_margin_diff_lots": None,
+            })
+
     latest_date = trading_days[-1] if trading_days else ""
 
     buy_candidates = res.get("buy_candidates", [])
@@ -457,6 +575,7 @@ def scan_market_chips_streak(
 
     return ChipsScanResult({
         "trading_days": trading_days,
+        "data_source": data_source,
         "buy_records": enriched_buys,
         "sell_records": enriched_sells,
         "market_total_margin_diff_lots": mkt_margin_diff,

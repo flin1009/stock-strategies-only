@@ -635,6 +635,63 @@ export async function handleIngestGetStrategy(
   return Response.json(strategy);
 }
 
+const PROXY_ALLOWED_HOSTS = new Set([
+  "www.twse.com.tw",
+  "openapi.twse.com.tw",
+  "www.tpex.org.tw",
+]);
+
+export async function handleIngestProxy(
+  request: Request,
+  env: Env
+): Promise<Response> {
+  if (!(await authorizeIngest(request, env))) {
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  const urlParam = new URL(request.url).searchParams.get("url") || "";
+  let target: URL;
+  try {
+    target = new URL(urlParam);
+  } catch {
+    return Response.json({ detail: "無效的 url 參數" }, { status: 400 });
+  }
+  if (target.protocol !== "https:" || !PROXY_ALLOWED_HOSTS.has(target.hostname)) {
+    return Response.json({ detail: "不允許代理該網域" }, { status: 403 });
+  }
+
+  try {
+    const upstream = await fetch(target.toString(), {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        Accept: "application/json, text/plain, */*",
+        "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
+        Referer:
+          target.hostname === "www.tpex.org.tw"
+            ? "https://www.tpex.org.tw/"
+            : "https://www.twse.com.tw/",
+      },
+    });
+    const bodyText = await upstream.text();
+    if (!upstream.ok) {
+      return Response.json(
+        { detail: `Upstream HTTP ${upstream.status}` },
+        { status: upstream.status >= 400 ? upstream.status : 502 }
+      );
+    }
+    return new Response(bodyText, {
+      status: 200,
+      headers: {
+        "Content-Type": upstream.headers.get("Content-Type") || "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+      },
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return Response.json({ detail: `Proxy fetch failed: ${msg}` }, { status: 502 });
+  }
+}
+
 export async function handleIngestAutoStrategies(
   request: Request,
   env: Env
